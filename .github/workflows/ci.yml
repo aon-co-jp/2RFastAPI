@@ -3,7 +3,7 @@ on:
   push: { branches: [main] }
   pull_request:
   schedule:
-    - cron: '47 17 * * *'   # 毎晩 02:47 JST: 最新の 2FastAPI / MFastAPI / 上流で再試験し、通れば自動で版を上げて公開
+    - cron: '47 17 * * *'   # 毎晩 02:47 JST: 最新の 2FastAPI / RFastAPI / 上流で再試験し、通れば自動で版を上げて公開
   workflow_dispatch:
 permissions: { contents: write, issues: write }
 jobs:
@@ -19,12 +19,12 @@ jobs:
         with: { python-version: "${{ matrix.python }}" }
       # 2FastAPI は PyPI 未公開のため GitHub の最新(main)を使う。依存は常に最新で解決する
       - run: python -m pip install -U pip && python -m pip install "tofastapi @ git+https://github.com/aon-co-jp/2FastAPI.git" -e ".[test]"
-      # MFastAPI は GitHub リリースのホイール(体系に合う最新)。取れない環境では素の FastAPI として試験する
+      # RFastAPI は GitHub リリースのホイール(体系に合う最新)。取れない環境では素の FastAPI として試験する
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           v=$(python -c "import sys;print('cp%d%d' % sys.version_info[:2])")
-          gh release download -R aon-co-jp/MFastAPI --pattern "mfastapi-*-$v-$v-manylinux_2_28_x86_64.whl" --dir /tmp/mf || true
-          ls /tmp/mf/*.whl >/dev/null 2>&1 && python -m pip install /tmp/mf/*.whl || echo "no MFastAPI wheel for $v: testing plain FastAPI"
+          gh release download -R aon-co-jp/RFastAPI --pattern "rfastapi-*-$v-$v-manylinux_2_28_x86_64.whl" --dir /tmp/mf || true
+          ls /tmp/mf/*.whl >/dev/null 2>&1 && python -m pip install /tmp/mf/*.whl || echo "no RFastAPI wheel for $v: testing plain FastAPI"
       - run: python -m pytest -q
   upstream-issue:
     if: failure() && github.event_name == 'schedule'
@@ -34,9 +34,9 @@ jobs:
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           t="upstream: 最新版での定期試験が失敗 ($(date -u +%F))"
-          gh issue list -R "$GITHUB_REPOSITORY" --state open --search "$t in:title" --json number -q '.[0].number' | grep -q . || gh issue create -R "$GITHUB_REPOSITORY" --title "$t" --body "最新の 2FastAPI / MFastAPI / 上流(Python・Flask・Django・FastAPI・Starlette)で定期試験が失敗しました。実行: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh issue list -R "$GITHUB_REPOSITORY" --state open --search "$t in:title" --json number -q '.[0].number' | grep -q . || gh issue create -R "$GITHUB_REPOSITORY" --title "$t" --body "最新の 2FastAPI / RFastAPI / 上流(Python・Flask・Django・FastAPI・Starlette)で定期試験が失敗しました。実行: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
   nightly-release:
-    # 毎晩、2FastAPI か MFastAPI に新しい版が出ていて試験が通れば、パッチ版を上げてリリースする(versions.json に記録)
+    # 毎晩、2FastAPI か RFastAPI に新しい版が出ていて試験が通れば、パッチ版を上げてリリースする(versions.json に記録)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: [test]
     runs-on: ubuntu-latest
@@ -49,8 +49,8 @@ jobs:
           python scripts/nightly_bump.py
           if git diff --quiet; then echo "no new upstream"; exit 0; fi
           v=$(python -c "import re;print(re.search(r'version = \"([^\"]+)\"',open('pyproject.toml').read()).group(1))")
-          git config user.name "2mfastapi-nightly"; git config user.email "actions@users.noreply.github.com"
-          git commit -am "release v$v: 上流の新版(2FastAPI/MFastAPI)に追従(自動)"
+          git config user.name "2rfastapi-nightly"; git config user.email "actions@users.noreply.github.com"
+          git commit -am "release v$v: 上流の新版(2FastAPI/RFastAPI)に追従(自動)"
           git push
           python -m pip install build && python -m build
           gh release create "v$v" dist/* --title "v$v" --notes "毎晩の自動追従。上流: $(cat upstream.json)"

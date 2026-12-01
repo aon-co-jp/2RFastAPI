@@ -3,8 +3,8 @@ import sys
 
 from fastapi.testclient import TestClient
 
-from tomfastapi.cli import main
-from tomfastapi.laravel import blade_to_jinja, convert_laravel, translate
+from torfastapi.cli import main
+from torfastapi.laravel import blade_to_jinja, convert_laravel, translate
 
 EX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "laravel_app")
 
@@ -100,8 +100,8 @@ def test_blade_to_jinja_unit():
 def test_generated_calls_accelerate(tmp_path, monkeypatch):
     _app(tmp_path, monkeypatch)
     code = (tmp_path / "main.py").read_text(encoding="utf-8")
-    assert "import mfastapi" in code
-    assert code.rstrip().endswith("mfastapi.accelerate(app)")
+    assert "import rfastapi" in code
+    assert code.rstrip().endswith("rfastapi.accelerate(app)")
 
 
 def test_todo_comment_and_interpolation():
@@ -110,7 +110,7 @@ def test_todo_comment_and_interpolation():
     # a variable that is not a route parameter is not guessed
     code, ok, todo = translate("Route::get('/x', function () { return \"hi $user\"; });")
     assert (ok, todo) == (0, 1)
-    assert "TODO(2mfastapi)" in code and 'return "hi $user";' in code
+    assert "TODO(2rfastapi)" in code and 'return "hi $user";' in code
 
 
 def test_missing_controller_is_todo():

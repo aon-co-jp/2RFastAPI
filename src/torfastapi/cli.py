@@ -1,4 +1,4 @@
-"""2mfastapi scan DIR | convert PATH -o OUT | auto DIR [-o OUT]"""
+"""2rfastapi scan DIR | convert PATH -o OUT | auto DIR [-o OUT]"""
 from __future__ import annotations
 
 import argparse
@@ -12,8 +12,8 @@ from .scan import scan
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="2mfastapi", description="Convert Flask / Django / FastAPI projects to MFastAPI.")
-    ap.add_argument("--version", action="version", version="2mfastapi " + __version__)
+    ap = argparse.ArgumentParser(prog="2rfastapi", description="Convert Flask / Django / FastAPI projects to RFastAPI.")
+    ap.add_argument("--version", action="version", version="2rfastapi " + __version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("scan", help="list the projects found below a directory")
     s.add_argument("path")
@@ -23,7 +23,7 @@ def main(argv=None) -> int:
     c.add_argument("-o", "--output", required=True)
     a = sub.add_parser("auto", help="convert every project found below a directory")
     a.add_argument("path")
-    a.add_argument("-o", "--output", help="destination root (default: <path>-mfastapi)")
+    a.add_argument("-o", "--output", help="destination root (default: <path>-rfastapi)")
     lv = sub.add_parser("laravel", help="convert Laravel routes/web.php and routes/api.php")
     lv.add_argument("path")
     lv.add_argument("-o", "--output", required=True)
@@ -53,7 +53,7 @@ def main(argv=None) -> int:
         for w in warns:
             print("warning: %s" % w, file=sys.stderr)
         return 0
-    dest = ns.output or (os.path.abspath(ns.path).rstrip("/\\") + "-mfastapi")
+    dest = ns.output or (os.path.abspath(ns.path).rstrip("/\\") + "-rfastapi")
     for p in scan(ns.path):
         routes, warns = convert(p, os.path.join(dest, p.name))
         print("%s %s -> %s (%d routes)" % (p.kind, p.name, os.path.join(dest, p.name), routes))

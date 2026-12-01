@@ -3,9 +3,9 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tomfastapi"
+name = "torfastapi"
 version = "0.1.0"
-description = "2MFastAPI (to MFastAPI): convert Flask / Django / FastAPI projects, in many library combinations, to MFastAPI"
+description = "2RFastAPI (to RFastAPI): convert Flask / Django / FastAPI projects, in many library combinations, to RFastAPI"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -15,8 +15,8 @@ dependencies = ["tofastapi>=0.5.2"]
 test = ["pytest", "fastapi", "httpx", "flask", "django", "djangorestframework", "sqlalchemy", "pydantic", "flask-sqlalchemy", "flask-login", "flask-cors", "flask-restful", "marshmallow", "flask-jwt-extended", "itsdangerous", "python-multipart", "jinja2", "uvicorn"]
 
 [project.scripts]
-"2mfastapi" = "tomfastapi.cli:main"
-tomfastapi = "tomfastapi.cli:main"
+"2rfastapi" = "torfastapi.cli:main"
+torfastapi = "torfastapi.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

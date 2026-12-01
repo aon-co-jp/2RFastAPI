@@ -5,9 +5,9 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
-from tomfastapi.cli import main
-from tomfastapi.convert import convert
-from tomfastapi.scan import scan
+from torfastapi.cli import main
+from torfastapi.convert import convert
+from torfastapi.scan import scan
 
 EX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples")
 
@@ -45,9 +45,9 @@ def test_fastapi_combination_same_responses(tmp_path):
     assert p.kind == "fastapi" and {"SQLAlchemy", "Pydantic"} <= set(p.libs)
     out = str(tmp_path / "out")
     routes, warns = convert(p, out)
-    assert routes == 3 and os.path.isfile(os.path.join(out, "run_mfastapi.py"))
+    assert routes == 3 and os.path.isfile(os.path.join(out, "run_rfastapi.py"))
     orig = TestClient(_load(src, "main", "o").app)
-    conv = TestClient(_load(out, "run_mfastapi", "c").app)
+    conv = TestClient(_load(out, "run_rfastapi", "c").app)
     seq = [("GET", "/items", None), ("POST", "/items", {"name": "a"}), ("POST", "/items", {"name": "b", "note": "x"}),
            ("POST", "/items", {}), ("GET", "/items", None), ("GET", "/items/2", None), ("GET", "/items/9", None)]
     for m, u, j in seq:
@@ -60,9 +60,9 @@ def test_flask_sqlalchemy_marshmallow_jwt(tmp_path):
     out = str(tmp_path / "out")
     routes, _ = convert(_project(src), out)
     assert routes >= 5
-    assert "mfastapi" in open(os.path.join(out, "run_mfastapi.py")).read()
+    assert "rfastapi" in open(os.path.join(out, "run_rfastapi.py")).read()
     fl = _load(src, "app", "o").app.test_client()
-    fa = TestClient(_load(out, "run_mfastapi", "c").app)
+    fa = TestClient(_load(out, "run_rfastapi", "c").app)
     for m, u, j in [("POST", "/register", {"name": "x"}), ("POST", "/register", {"name": "ann", "password": "secret1"}),
                     ("POST", "/login", {"name": "ann", "password": "bad"})]:
         a, b = fl.open(u, method=m, json=j), fa.request(m, u, json=j)
@@ -80,7 +80,7 @@ def test_drf_modelviewset(tmp_path):
     os.environ["DATABASE_URL"] = "sqlite://"
     routes, _ = convert(_project(src), out)
     assert routes == 6
-    fa = TestClient(_load(out, "run_mfastapi", "c").app)
+    fa = TestClient(_load(out, "run_rfastapi", "c").app)
     r = fa.post("/api/books/", json={"title": "Dune"})
     assert r.status_code == 201 and r.json()["pages"] == 100
     assert fa.get("/api/books/1/").json()["title"] == "Dune"
@@ -91,4 +91,4 @@ def test_cli_auto(tmp_path, capsys):
     assert main(["auto", EX, "-o", str(tmp_path / "all")]) == 0
     out = capsys.readouterr().out
     assert "fastapi fastapi_app" in out and "flask flask_app8" in out
-    assert os.path.isfile(str(tmp_path / "all" / "fastapi_app" / "run_mfastapi.py"))
+    assert os.path.isfile(str(tmp_path / "all" / "fastapi_app" / "run_rfastapi.py"))
