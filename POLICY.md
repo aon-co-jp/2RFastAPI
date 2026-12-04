@@ -80,3 +80,17 @@
 ## 2026-12-04 CI: RFastAPI をソースから作る / CI builds RFastAPI from source
 **日本語**: CI は RFastAPI の公開ホイール(`rfastapi-*`)を取る形だったが、最新の公開版 v0.2.6 のファイル名は旧名 `mfastapi-*` のため入らず、試験が失敗していた。ホイールが無いときは RFastAPI・open-cpu・RMojo を取得してソースから作るようにした。RFastAPI の新しい版の公開はしていない。
 **English**: CI downloads RFastAPI's published wheel (`rfastapi-*`), but the latest release v0.2.6 still uses the old file name `mfastapi-*`, so nothing was installed and tests failed. Without a wheel, CI now clones RFastAPI, open-cpu and RMojo and builds from source. No new RFastAPI release was published.
+
+## 2026-12-05 opentelemetry-api 1.46.0 を除外 / Exclude opentelemetry-api 1.46.0
+
+**日本語**
+- 症状: 最新を入れると FastAPI のアプリが全リクエストで 500(`TypeError: get_logger() takes 1 positional argument ...`)。
+- 確認(WSL): fastapi 0.165.1 は opentelemetry-api 1.46.0 で失敗し、1.45.0 では 200。
+- 対応: 生成する `requirements.txt` と CI の `pip install` に `opentelemetry-api!=1.46.0` を足した。この版だけを除くので、直った後の版はそのまま入る。
+- すでに生成したアプリは、この1行を自分で足してください。
+
+**English**
+- Symptom: with the latest packages every request to a FastAPI app returned 500 (`TypeError: get_logger() takes 1 positional argument ...`).
+- Verified (WSL): fastapi 0.165.1 fails with opentelemetry-api 1.46.0 and returns 200 with 1.45.0.
+- Fix: added `opentelemetry-api!=1.46.0` to generated `requirements.txt` files and CI `pip install` lines. Only that release is excluded, so later fixed releases are picked up.
+- Apps generated earlier need that line added by hand.
