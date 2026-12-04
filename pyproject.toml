@@ -12,7 +12,7 @@ license = { text = "MIT" }
 dependencies = ["tofastapi>=0.5.2"]
 
 [project.optional-dependencies]
-test = ["pytest", "fastapi", "httpx", "flask", "django", "djangorestframework", "sqlalchemy", "pydantic", "flask-sqlalchemy", "flask-login", "flask-cors", "flask-restful", "marshmallow", "flask-jwt-extended", "itsdangerous", "python-multipart", "jinja2", "uvicorn"]
+test = ["pytest", "fastapi", "opentelemetry-api!=1.46.0", "httpx", "flask", "django", "djangorestframework", "sqlalchemy", "pydantic", "flask-sqlalchemy", "flask-login", "flask-cors", "flask-restful", "marshmallow", "flask-jwt-extended", "itsdangerous", "python-multipart", "jinja2", "uvicorn"]
 
 [project.scripts]
 "2rfastapi" = "torfastapi.cli:main"

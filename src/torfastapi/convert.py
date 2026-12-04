@@ -45,7 +45,7 @@ def convert(p: Project, out_dir: str) -> Tuple[int, List[str]]:
     _w(os.path.join(out_dir, "run_rfastapi.py"), LAUNCHER % {"module": module, "var": p.app_var})
     req = os.path.join(out_dir, "requirements.txt")
     if not os.path.isfile(req):
-        _w(req, "fastapi\nuvicorn\n")
+        _w(req, "fastapi\nuvicorn\nopentelemetry-api!=1.46.0\n")
     with open(req, encoding="utf-8") as fh:
         sep = "" if fh.read().endswith("\n") else "\n"
     _w(req, sep + RFASTAPI_NOTE, "a")
