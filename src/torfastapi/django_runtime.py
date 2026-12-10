@@ -573,9 +573,11 @@ class QuerySet:
             if kind == "fk":
                 return model._table.c.id.in_(sa.select(srcm._table.c[field + "_id"]).where(srcm._table.c.id.in_(inner)))
             tname, pivot, own, other = srcm._m2m[field][:4]
+            pivot = _pivot(pivot)
             return model._table.c.id.in_(sa.select(pivot.c[other]).where(pivot.c[own].in_(inner)))
         if parts[0] in model._m2m:
             tname, pivot, own, other = model._m2m[parts[0]][:4]
+            pivot = _pivot(pivot)
             target = MODELS[tname]
             inner = (_LOOKUPS[op](pivot.c[other], v) if parts[1:] in (["id"], ["pk"])
                      else pivot.c[other].in_(sa.select(target._table.c.id).where(self._cond(target, parts[1:], op, v, key))))
@@ -713,11 +715,16 @@ class QuerySet:
         return len(ids), {self.model.__name__: len(ids)}
 
 
+def _pivot(p):
+    """A pivot is a Table, or the table name of a through= model (defined later in the module)."""
+    return metadata.tables[p] if isinstance(p, str) else p
+
+
 class ManyRelated:
     """instance.<many-to-many field>: all/filter/count/add/remove/clear/set, like Django's related manager."""
 
     def __init__(self, inst, tname, pivot, own, other, symmetrical=False):
-        self.inst, self.target, self.pivot, self.own, self.other = inst, MODELS[tname], pivot, own, other
+        self.inst, self.target, self.pivot, self.own, self.other = inst, MODELS[tname], _pivot(pivot), own, other
         self.sym = symmetrical  # ManyToManyField("self"): a.f.add(b) also adds b.f -> a, as in Django
 
     def _ids(self):
@@ -735,12 +742,13 @@ class ManyRelated:
     def _keys(self, objs):
         return [getattr(o, "pk", o) for o in objs]
 
-    def add(self, *objs):
+    def add(self, *objs, through_defaults=None):
+        extra = {k: (v() if callable(v) else v) for k, v in (through_defaults or {}).items()}  # through= model columns
         with engine.begin() as cx:
             have = {r[0] for r in cx.execute(self._ids())}
             for k in self._keys(objs):
                 if k not in have:
-                    cx.execute(self.pivot.insert().values(**{self.own: self.inst.id, self.other: k}))
+                    cx.execute(self.pivot.insert().values(**dict(extra, **{self.own: self.inst.id, self.other: k})))
                     have.add(k)
                     if self.sym and k != self.inst.id:
                         back = sa.select(self.pivot.c.id).where(self.pivot.c[self.own] == k).where(self.pivot.c[self.other] == self.inst.id)
@@ -761,9 +769,20 @@ class ManyRelated:
             if self.sym:
                 cx.execute(self.pivot.delete().where(self.pivot.c[self.other] == self.inst.id))
 
-    def set(self, objs):
-        self.clear()
-        self.add(*objs)
+    def set(self, objs, clear=False, through_defaults=None):
+        keys = set(self._keys(objs))
+        if clear:
+            self.clear()
+        else:                                        # as Django: keep rows still wanted (their extra columns too)
+            with engine.begin() as cx:
+                cx.execute(self.pivot.delete().where(self.pivot.c[self.own] == self.inst.id)
+                           .where(self.pivot.c[self.other].notin_(keys)))
+        self.add(*keys, through_defaults=through_defaults)
+
+    def create(self, through_defaults=None, **kw):
+        obj = self.target.objects.create(**kw)
+        self.add(obj, through_defaults=through_defaults)
+        return obj
 
 
 REVERSE = {}  # model name -> {accessor: function(instance)}

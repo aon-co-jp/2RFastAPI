@@ -15,7 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from .forms import AttachmentForm, BoardForm, ContactForm, NoteForm, UploadForm
-from .models import Attachment, Board, Note, Tag
+from .models import Attachment, Board, Membership, Note, Person, Tag
 
 MAX_TITLE = 100
 
@@ -349,3 +349,15 @@ def board_form(request, pk=None):
     obj.save()
     form.save_m2m()
     return JsonResponse({"id": obj.id, "name": obj.name, "notes": list(obj.notes.values_list("id", flat=True))})
+
+
+@csrf_exempt
+@require_POST
+def join(request, pk):
+    person, _ = Person.objects.get_or_create(name=request.POST.get("name", "ann"))
+    note = get_object_or_404(Note, pk=pk)
+    person.notes.add(note, through_defaults={"role": request.POST.get("role", "reader")})
+    roles = list(Membership.objects.filter(note=note).order_by("id").values_list("role", flat=True))
+    return JsonResponse({"person": person.name, "notes": list(person.notes.values_list("id", flat=True)),
+                         "people": list(note.people.values_list("name", flat=True)), "roles": roles,
+                         "editors": list(Note.objects.filter(people__name=person.name).values_list("id", flat=True))})

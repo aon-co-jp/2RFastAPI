@@ -800,7 +800,7 @@ class Converter:
             for k in call.keywords:
                 if k.arg in ("primary_key",) and _const(k.value):
                     self.rep.problem(where, "%s.%s: primary_key on a non-id field is not converted" % (n.name, fname))
-                if k.arg in ("db_column", "db_index", "validators", "through"):
+                if k.arg in ("db_column", "db_index", "validators"):
                     self.rep.problem(where, "%s.%s: %s= is ignored" % (n.name, fname, k.arg))
             null = bool(_const(_kw(call, "null")))
             fopts = {}
@@ -828,8 +828,22 @@ class Converter:
             if kind == "ManyToManyField":
                 target = call.args[0] if call.args else _kw(call, "to")
                 tname = _const(target) if isinstance(target, ast.Constant) else (target.id if isinstance(target, ast.Name) else None)
-                if not tname or "." in tname or _kw(call, "through") is not None:
-                    self.rep.problem(where, "%s.%s: ManyToManyField(%s) is not converted (other app or through=)" % (n.name, fname, ast.unparse(call)[len("models.ManyToManyField("):-1]))
+                through = _kw(call, "through")
+                if through is not None:
+                    tm = self._through(mo, n.name, fname, tname, through, _kw(call, "through_fields"), where)
+                    if tm is None:
+                        continue
+                    if tname == "self":
+                        tname = n.name
+                    m2m.append("%r: (%r, %r, %r, %r)" % (fname, tname, self._table_of(mo, tm[0], app), tm[1], tm[2]))
+                    rel = self._related_name(call, n.name, where, fname)
+                    if rel:
+                        reverse.append("_dj.reverse_m2m(%r, %r, %r, %r, %r)" % (tname, rel, n.name, fname, self._query_name(call, n.name)))
+                    self.rep.note("%s.%s: ManyToManyField(through=%s) uses the %s table; ModelForm leaves this field out, as Django does for a custom through model"
+                                  % (n.name, fname, tm[0], tm[0]))
+                    continue
+                if not tname or "." in tname:
+                    self.rep.problem(where, "%s.%s: ManyToManyField(%s) is not converted (other app)" % (n.name, fname, ast.unparse(call)[len("models.ManyToManyField("):-1]))
                     continue
                 selfref = tname in ("self", n.name)
                 if tname == "self":
@@ -926,6 +940,37 @@ class Converter:
             self.rep.problem(where, "%s.%s: related_name=%s is not converted" % (model, fname, ast.unparse(rn)))
             return None
         return None if v.endswith("+") else v
+
+    def _through(self, mo, src, fname, tname, through, through_fields, where):
+        """(through model, source column, target column) from the through model's ForeignKeys, or None (reported)."""
+        name = _const(through) if isinstance(through, ast.Constant) else (through.id if isinstance(through, ast.Name) else None)
+        if tname == "self":
+            tname = src
+        cls = next((c for c in mo.mod.tree.body if isinstance(c, ast.ClassDef) and c.name == name), None) if name else None
+        if cls is None or not tname or "." in str(tname):
+            self.rep.problem(where, "%s.%s: through=%s must be a model of the same models.py (not converted)" % (src, fname, ast.unparse(through)))
+            return None
+        fks = []                                     # (field, target model)
+        for s in cls.body:
+            if isinstance(s, ast.Assign) and isinstance(s.value, ast.Call) and isinstance(s.targets[0], ast.Name) \
+                    and ast.unparse(s.value.func).split(".")[-1] == "ForeignKey":
+                t = s.value.args[0] if s.value.args else _kw(s.value, "to")
+                t = _const(t) if isinstance(t, ast.Constant) else (t.id if isinstance(t, ast.Name) else None)
+                fks.append((s.targets[0].id, cls.name if t == "self" else t))
+        if through_fields is not None:
+            try:
+                a, b = ast.literal_eval(through_fields)
+                return name, a + "_id", b + "_id"
+            except (ValueError, TypeError):
+                pass
+        to_src = [f for f, t in fks if t == src]
+        to_tgt = [f for f, t in fks if t == tname]
+        if src == tname and len(to_src) == 2:
+            return name, to_src[0] + "_id", to_src[1] + "_id"
+        if len(to_src) != 1 or len(to_tgt) != 1:
+            self.rep.problem(where, "%s.%s: through=%s needs exactly one ForeignKey to %s and one to %s (or through_fields=); not converted" % (src, fname, name, src, tname))
+            return None
+        return name, to_src[0] + "_id", to_tgt[0] + "_id"
 
     def _table_of(self, mo: ModuleOut, name: str, app: str) -> str:
         for n in mo.mod.tree.body:

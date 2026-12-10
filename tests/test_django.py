@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (43, 1)
+    assert (ok, todo) == (44, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "43 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "44 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -309,3 +309,15 @@ def test_modelform_m2m(tmp_path, monkeypatch):
     assert c.post("/api/form/board/", json={"name": "x", "notes": ["z"]}).json() == {
         "errors": {"notes": ["\u201cz\u201d is not a valid value."]}}
     assert c.post("/api/form/board/", json={"name": "x"}).json() == {"errors": {"notes": ["This field is required."]}}
+
+
+def test_m2m_through(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    for t in ("a", "b"):
+        c.post("/api/notes/new/", json={"title": t})
+    r = c.post("/api/notes/1/join/", data={"name": "ann", "role": "editor"})
+    assert r.json() == {"person": "ann", "notes": [1], "people": ["ann"], "roles": ["editor"], "editors": [1]}
+    r = c.post("/api/notes/1/join/", data={"name": "bob"})
+    assert r.json()["people"] == ["ann", "bob"] and r.json()["roles"] == ["editor", "reader"]
+    assert c.post("/api/notes/1/join/", data={"name": "ann", "role": "x"}).json()["roles"] == ["editor", "reader"]  # no duplicate
+    assert c.post("/api/notes/9/join/", data={"name": "ann"}).status_code == 404

@@ -32,3 +32,14 @@ class Board(models.Model):
 class Attachment(models.Model):
     title = models.CharField(max_length=40)
     file = models.FileField(upload_to="docs/")
+
+
+class Person(models.Model):
+    name = models.CharField(max_length=40)
+    notes = models.ManyToManyField(Note, through="Membership", related_name="people")
+
+
+class Membership(models.Model):
+    person = models.ForeignKey(Person, on_delete=models.CASCADE)
+    note = models.ForeignKey(Note, on_delete=models.CASCADE)
+    role = models.CharField(max_length=20, default="reader")
