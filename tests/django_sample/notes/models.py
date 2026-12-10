@@ -15,10 +15,15 @@ class Note(models.Model):
     priority = models.IntegerField(default=0)
     tag = models.ForeignKey(Tag, on_delete=models.CASCADE, null=True)
     created = models.DateTimeField(auto_now_add=True)
-    watchers = models.ManyToManyField(Tag, related_name="watched")
+    watchers = models.ManyToManyField("self")
 
     class Meta:
         ordering = ["-priority", "id"]
 
     def __str__(self):
         return self.title
+
+
+class Board(models.Model):
+    name = models.CharField(max_length=50)
+    notes = models.ManyToManyField(Note, related_name="boards")

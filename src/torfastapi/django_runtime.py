@@ -184,6 +184,113 @@ def redirect(to, *args, permanent=False, **kwargs):
     return RedirectResponse(str(to), status_code=301 if permanent else 302)
 
 
+class AnonymousUser:
+    id = pk = None
+    username = ""
+    is_authenticated = False
+    is_anonymous = True
+    is_active = is_staff = is_superuser = False
+
+    def __str__(self):
+        return "AnonymousUser"
+
+    def has_perm(self, *a, **kw):
+        return False
+
+    def has_perms(self, *a, **kw):
+        return False
+
+
+# request.user: every request is anonymous until you set USER_LOADER = lambda request: <user or None>.
+USER_LOADER = None
+
+
+def user(request):
+    if USER_LOADER is not None:
+        u = USER_LOADER(request)
+        if u is not None:
+            return u
+    return AnonymousUser()
+
+
+class Session:
+    """request.session on top of Starlette's signed-cookie session (Django's dict-like API)."""
+
+    def __init__(self, request):
+        self._d = request.session
+        self.modified = False
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __setitem__(self, k, v):
+        self._d[k] = v
+        self.modified = True
+
+    def __delitem__(self, k):
+        del self._d[k]
+        self.modified = True
+
+    def __contains__(self, k):
+        return k in self._d
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def get(self, k, default=None):
+        return self._d.get(k, default)
+
+    def pop(self, k, *default):
+        self.modified = True
+        return self._d.pop(k, *default)
+
+    def setdefault(self, k, v):
+        self.modified = True
+        return self._d.setdefault(k, v)
+
+    def keys(self):
+        return self._d.keys()
+
+    def values(self):
+        return self._d.values()
+
+    def items(self):
+        return self._d.items()
+
+    def update(self, other):
+        self._d.update(other)
+        self.modified = True
+
+    def clear(self):
+        self._d.clear()
+        self.modified = True
+
+    flush = clear
+
+    def cycle_key(self):
+        pass  # the signed cookie is re-issued on every change
+
+    def set_expiry(self, value):
+        pass  # one max_age for all sessions (SESSION_COOKIE_AGE)
+
+
+def session(request):
+    s = request.scope.get("_dj_session")
+    if s is None:
+        s = request.scope["_dj_session"] = Session(request)
+    return s
+
+
+def session_middleware(app, max_age=1209600):
+    from starlette.middleware.sessions import SessionMiddleware
+    key = os.environ.get("DJANGO_SECRET_KEY") or os.environ.get("SECRET_KEY")
+    if not key:
+        import secrets
+        key = secrets.token_urlsafe(32)  # per-start key: sessions end at restart; set DJANGO_SECRET_KEY
+    app.add_middleware(SessionMiddleware, secret_key=key, max_age=max_age, session_cookie="sessionid")
+
+
+STATIC_URL = "/static/"
 _templates = None
 
 
@@ -193,7 +300,9 @@ def render(request, template_name, context=None, content_type=None, status=None,
         from fastapi.templating import Jinja2Templates
         _templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
         _templates.env.globals["django_url"] = lambda name, *a, **k: reverse(name, args=a, kwargs=k)
+        _templates.env.globals["django_static"] = lambda path: STATIC_URL + str(path).lstrip("/")
     ctx = dict(context or {})
+    ctx.setdefault("user", user(request))
     return _templates.TemplateResponse(request, template_name, ctx, status_code=status or 200,
                                        media_type=content_type or "text/html")
 
@@ -231,6 +340,7 @@ class Model:
     _fields = ()       # (name, column_name, default, auto_now_add, auto_now)
     _fks = {}          # attribute -> model name
     _ordering = ()
+    _m2m = {}          # attribute -> (target model name, pivot table, own column, target column)
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -259,6 +369,8 @@ class Model:
         if name in fks:
             key = self.__dict__.get(name + "_id")
             return None if key is None else MODELS[fks[name]].objects.get(pk=key)
+        if name in type(self)._m2m:
+            return ManyRelated(self, *type(self)._m2m[name])
         raise AttributeError(name)
 
     @property
@@ -319,7 +431,31 @@ _LOOKUPS = {
     "endswith": lambda c, v: c.endswith(str(v), autoescape=True),
     "iendswith": lambda c, v: sa.func.lower(c).endswith(str(v).lower(), autoescape=True),
     "isnull": lambda c, v: c.is_(None) if v else c.is_not(None),
+    "range": lambda c, v: c.between(v[0], v[1]),
 }
+
+
+def _date_part(part):
+    def f(c):
+        if engine.dialect.name == "sqlite":
+            return sa.cast(sa.func.strftime({"year": "%Y", "month": "%m", "day": "%d"}[part], c), sa.Integer)
+        return sa.extract(part, c)
+    return f
+
+
+def _to_date(c):
+    return sa.func.date(c) if engine.dialect.name == "sqlite" else sa.cast(c, sa.Date)
+
+
+_TRANSFORMS = {"year": _date_part("year"), "month": _date_part("month"), "day": _date_part("day"), "date": _to_date}
+
+
+def _coerce(transform, v):
+    if transform == "date" and engine.dialect.name == "sqlite":
+        if isinstance(v, (list, tuple)):
+            return [str(x) for x in v]
+        return str(v)
+    return v
 
 
 class QuerySet:
@@ -351,14 +487,27 @@ class QuerySet:
             op = "exact"
             if len(parts) > 1 and parts[-1] in _LOOKUPS:
                 op = parts.pop()
+            elif len(parts) > 1 and parts[-1] in _TRANSFORMS:
+                op = "exact"
             out.append(self._cond(self.model, parts, op, getattr(v, "pk", v), key))
         return out
 
     def _cond(self, model, parts, op, v, key):
         """field / fk__field / fk__fk__field: a relation becomes `fk_id IN (SELECT id FROM target WHERE ...)`."""
         qs = QuerySet(model)
+        if len(parts) == 2 and parts[1] in _TRANSFORMS and parts[0] not in model._fks and parts[0] not in model._m2m:
+            return _LOOKUPS[op](_TRANSFORMS[parts[1]](qs._col(parts[0])), _coerce(parts[1], v))
         if len(parts) == 1:
-            return _LOOKUPS[op](qs._col(parts[0]), v)
+            if parts[0] in model._m2m:
+                parts = parts + ["id"]
+            else:
+                return _LOOKUPS[op](qs._col(parts[0]), v)
+        if parts[0] in model._m2m:
+            tname, pivot, own, other = model._m2m[parts[0]]
+            target = MODELS[tname]
+            inner = (_LOOKUPS[op](pivot.c[other], v) if parts[1:] in (["id"], ["pk"])
+                     else pivot.c[other].in_(sa.select(target._table.c.id).where(self._cond(target, parts[1:], op, v, key))))
+            return model._table.c.id.in_(sa.select(pivot.c[own]).where(inner))
         if parts[0] not in model._fks:
             raise NotImplementedError("lookup %s: %s is not a ForeignKey of %s" % (key, parts[0], model.__name__))
         target = MODELS[model._fks[parts[0]]]
@@ -492,6 +641,49 @@ class QuerySet:
         return len(ids), {self.model.__name__: len(ids)}
 
 
+class ManyRelated:
+    """instance.<many-to-many field>: all/filter/count/add/remove/clear/set, like Django's related manager."""
+
+    def __init__(self, inst, tname, pivot, own, other):
+        self.inst, self.target, self.pivot, self.own, self.other = inst, MODELS[tname], pivot, own, other
+
+    def _ids(self):
+        return sa.select(self.pivot.c[self.other]).where(self.pivot.c[self.own] == self.inst.id)
+
+    def all(self):
+        return QuerySet(self.target, [self.target._table.c.id.in_(self._ids())])
+
+    def __getattr__(self, name):
+        return getattr(self.all(), name)
+
+    def __iter__(self):
+        return iter(self.all())
+
+    def _keys(self, objs):
+        return [getattr(o, "pk", o) for o in objs]
+
+    def add(self, *objs):
+        with engine.begin() as cx:
+            have = {r[0] for r in cx.execute(self._ids())}
+            for k in self._keys(objs):
+                if k not in have:
+                    cx.execute(self.pivot.insert().values(**{self.own: self.inst.id, self.other: k}))
+                    have.add(k)
+
+    def remove(self, *objs):
+        with engine.begin() as cx:
+            cx.execute(self.pivot.delete().where(self.pivot.c[self.own] == self.inst.id)
+                       .where(self.pivot.c[self.other].in_(self._keys(objs))))
+
+    def clear(self):
+        with engine.begin() as cx:
+            cx.execute(self.pivot.delete().where(self.pivot.c[self.own] == self.inst.id))
+
+    def set(self, objs):
+        self.clear()
+        self.add(*objs)
+
+
 class Manager:
     def __get__(self, obj, cls):
         return QuerySet(cls)
@@ -522,6 +714,10 @@ def model_to_dict(instance, fields=None, exclude=None):
         if (fields and key not in fields) or (exclude and key in exclude):
             continue
         out[key] = getattr(instance, col)
+    for name in instance._m2m:
+        if (fields and name not in fields) or (exclude and name in exclude):
+            continue
+        out[name] = list(getattr(instance, name).all()) if instance.id is not None else []
     if not (fields and "id" not in fields) and not (exclude and "id" in exclude):
         out = dict({"id": instance.id}, **out)
     return out

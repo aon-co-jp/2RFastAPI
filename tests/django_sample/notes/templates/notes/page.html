@@ -1,4 +1,6 @@
 {% load static %}
+<link rel="stylesheet" href="{% static 'notes/app.css' %}">
+{% url 'notes:list' as list_url %}<a href="{{ list_url }}">list</a>
 <h1>{{ note.title }}</h1>
 <a href="{% url 'notes:detail' pk=note.id %}">json</a> <a href="{% url 'notes:archive' '2026' %}">archive</a>
 <ul>

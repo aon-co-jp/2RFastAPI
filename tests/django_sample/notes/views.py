@@ -8,7 +8,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .models import Note, Tag
+from .models import Board, Note, Tag
 
 MAX_TITLE = 100
 
@@ -143,4 +143,53 @@ def by_tag(request, name):
 
 
 def stats(request):
-    return JsonResponse({"this_year": Note.objects.filter(created__year=2026).count()})
+    year = int(request.GET.get("year", "2026"))
+    return JsonResponse({
+        "year": year,
+        "count": Note.objects.filter(created__year=year).count(),
+        "high_this_year": Note.objects.filter(created__year__gte=year, priority__range=(3, 9)).count(),
+    })
+
+
+@csrf_exempt
+@require_POST
+def board_create(request):
+    data = json.loads(request.body or b"{}")
+    if not data.get("name"):
+        return JsonResponse({"error": "name required"}, status=400)
+    board = Board.objects.create(name=data["name"])
+    board.notes.set(Note.objects.filter(pk__in=data.get("notes", [])))
+    return JsonResponse({"id": board.pk, "notes": list(board.notes.values_list("id", flat=True))}, status=201)
+
+
+def board_detail(request, pk):
+    board = get_object_or_404(Board, pk=pk)
+    return JsonResponse({"name": board.name, "notes": [n.title for n in board.notes.all()], "count": board.notes.count()})
+
+
+@csrf_exempt
+@require_POST
+def board_add_note(request, pk, note):
+    board = get_object_or_404(Board, pk=pk)
+    board.notes.add(get_object_or_404(Note, pk=note))
+    return JsonResponse({"notes": list(board.notes.values_list("id", flat=True))})
+
+
+def boards_having(request, note):
+    names = Board.objects.filter(notes__id=note).values_list("name", flat=True)
+    q = request.GET.get("q")
+    if q:
+        names = Board.objects.filter(notes__title__icontains=q).values_list("name", flat=True)
+    return JsonResponse({"boards": list(names)})
+
+
+def visits(request):
+    n = request.session.get("visits", 0) + 1
+    request.session["visits"] = n
+    return JsonResponse({"visits": n, "user": str(request.user), "auth": request.user.is_authenticated})
+
+
+@csrf_exempt
+def upload(request):
+    f = request.FILES.get("file")
+    return JsonResponse({"size": f.size if f else 0})

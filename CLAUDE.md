@@ -146,3 +146,25 @@
   - lookups across relations such as `tag__name=...` and `a__b__c__icontains=...` (ForeignKey becomes `IN (SELECT id ...)`)
 - Still not converted (reported, 501): date lookups such as `__year`, `__regex`, `__range`; `request.user`, sessions, auth decorators; ManyToMany; MIDDLEWARE.
 - **Measured** (WSL Ubuntu-24.04, `rfastapi.backend()` = `rust`): the sample has 19 routes, 17 converted, 2 (`request.user`, `created__year`) answer 501. Every path behaved as expected under uvicorn + curl (`{% url %}` gave `/api/notes/1/` and `/api/archive/2026/`, the `tag__name` lookup, the form with `{% csrf_token %}` 200, unnamed `re_path` `/api/raw/5/` 200 and `/api/raw/x/` 404, plus the same 200/201/204/302/400/404/405/501 as before). 40 pytest tests pass.
+
+## 2026-12-10 追記(2): Django 変換の第3段 / Update (2): Django conversion round 3
+
+**日本語**
+- 新しく変換できるもの:
+  - 日付の検索語 `__year`・`__month`・`__day`・`__date`(`__year__gte` のような重ねがけも可)と `__range`
+  - `request.user`: 既定では全員が未ログイン(`AnonymousUser`。`is_authenticated` は False)。ログインを扱うには `_django_compat.USER_LOADER = lambda request: ユーザーまたは None` を入れる。安全側の既定なので、ログイン済みとして扱われることはない。テンプレートの `{{ user }}` も同じ。
+  - `request.session`: Starlette の署名つき Cookie(名前 `sessionid`、約 4KB まで)で、Django の辞書風の API(`get`・`[]`・`pop`・`setdefault`・`flush` など)。署名の鍵は環境変数 `DJANGO_SECRET_KEY`(無いと起動ごとのランダム鍵で、再起動でセッションが切れる)。鍵はコードや文書に書かない。Django のデータベースセッションは読まない。
+  - ManyToMany(同じアプリの別モデルへ。中間表 `<アプリ>_<モデル>_<欄>` を作る): `obj.m2m.all/filter/count/values_list/add/remove/clear/set` と、`filter(m2m__id=..)`・`filter(m2m__title__icontains=..)`。並び順は Django と同じく関連先の `Meta.ordering`。`model_to_dict` は Django と同じく関連オブジェクトの一覧を入れる。
+  - テンプレートの `{% static 'x' %}`(`STATIC_URL` を前に付ける)と `{% url ... as 変数 %}`。アプリの `static/` は出力の `static/` に写し、`STATIC_URL` で配信する(Django は DEBUG 時だけ配信するので、本番は Web サーバーで)。
+- 引き続き未変換(報告): `request.FILES`、`ManyToManyField("self")`・`through=`・別アプリへの ManyToMany、逆向きの関連名(`related_name`)、`__week_day`・`__regex` など、MIDDLEWARE、認証デコレーター(`MIDDLEWARE` に関数を入れるまで 501)。
+- **実測**(WSL Ubuntu-24.04、`rfastapi.backend()`=`rust`、`DJANGO_SECRET_KEY` は起動時にその場で作った乱数): 見本のルートは 25 本で、24 本を変換、1 本(`request.FILES`)は 501。uvicorn+curl で全経路が期待どおり。日付(`year=2026` で 3 件、`1999` で 0 件)、ManyToMany(作成 201、追加の重複なし、存在しない Note で 404、`notes__id`・`notes__title__icontains`)、session(同じ Cookie で 1→2、Cookie なしで 1)、`request.user`(AnonymousUser)、静的ファイル 200・無いファイルは 404、`{% url as %}`・`{% static %}` の出力、ほか従来の 200/201/204/302/400/404/405/501。サーバーログに Traceback なし。pytest は新規 1 件を含め 41 件成功。
+
+**English**
+- Newly converted:
+  - date lookups `__year`, `__month`, `__day`, `__date` (also chained such as `__year__gte`) and `__range`
+  - `request.user`: everyone is anonymous by default (`AnonymousUser`, `is_authenticated` is False). To handle logins set `_django_compat.USER_LOADER = lambda request: user or None`. The default is the safe side, so nobody is treated as logged in by accident. `{{ user }}` in templates works the same way.
+  - `request.session`: Starlette's signed cookie (`sessionid`, about 4 KB max) with Django's dict-like API (`get`, `[]`, `pop`, `setdefault`, `flush`, ...). The signing key comes from the environment variable `DJANGO_SECRET_KEY` (without it a random per-start key is used and sessions end at restart). Never write the key into code or docs. Django's database sessions are not read.
+  - ManyToMany to another model of the same app (pivot table `<app>_<model>_<field>`): `obj.m2m.all/filter/count/values_list/add/remove/clear/set`, and `filter(m2m__id=..)` / `filter(m2m__title__icontains=..)`. Ordering follows the target's `Meta.ordering`, as in Django. `model_to_dict` includes the list of related objects, as in Django.
+  - template `{% static 'x' %}` (prefixed with `STATIC_URL`) and `{% url ... as var %}`. App `static/` folders are copied to the output `static/` and served at `STATIC_URL` (Django serves them only with DEBUG; use a web server in production).
+- Still not converted (reported): `request.FILES`; `ManyToManyField("self")`, `through=` and ManyToMany to another app; reverse accessors (`related_name`); `__week_day`, `__regex` and similar; MIDDLEWARE; auth decorators (501 until a function is put in `MIDDLEWARE`).
+- **Measured** (WSL Ubuntu-24.04, `rfastapi.backend()` = `rust`, `DJANGO_SECRET_KEY` = a random value made at start): the sample has 25 routes, 24 converted, 1 (`request.FILES`) answers 501. Every path behaved as expected under uvicorn + curl: dates (3 rows for `year=2026`, 0 for `1999`), ManyToMany (create 201, no duplicate on add, 404 for a missing Note, `notes__id`, `notes__title__icontains`), sessions (1 then 2 with the same cookie, 1 without a cookie), `request.user` (AnonymousUser), static file 200 and 404 for a missing one, `{% url as %}` and `{% static %}` output, plus the usual 200/201/204/302/400/404/405/501. No Traceback in the server log. pytest: 41 tests pass, 1 of them new.

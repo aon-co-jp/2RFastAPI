@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (17, 2)
+    assert (ok, todo) == (24, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("request.user", "csrf_token %} renders nothing", "ManyToManyField", "created__year", "login_required",
+    for s in ("request.FILES", "csrf_token %} renders nothing", "ManyToManyField('self')", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -61,6 +61,8 @@ def test_models_crud(tmp_path, monkeypatch):
     assert c.get("/api/notes/milk/search/").json()["hits"] == [{"id": 1, "title": "buy milk"}, {"id": 3, "title": "milk again"}]
     page = c.get("/api/notes/1/page/").text                                     # {% for %}{% empty %} + forloop
     assert "1. milk again" in page and "2. write report" in page
+    assert '<a href="/api/notes/">list</a>' in page and 'href="/static/notes/app.css"' in page   # url as / static
+    assert c.get("/static/notes/app.css").text.startswith("body")
     assert '<a href="/api/notes/1/">json</a>' in page and '<a href="/api/archive/2026/">archive</a>' in page   # {% url %}
     assert c.get("/api/bytag/home/").json() == {"tag": "home", "titles": ["buy milk"]}   # tag__name + select_related
     assert c.get("/api/bytag/none/").json()["titles"] == []
@@ -100,7 +102,7 @@ def test_post_form_reverse_reroute(tmp_path, monkeypatch):
 
 def test_not_converted_answer_501(tmp_path, monkeypatch):
     _, _, c, m = _app(tmp_path, monkeypatch)
-    for p in ("/api/whoami/", "/api/stats/"):
+    for p in ("/api/upload/",):
         r = c.get(p)
         assert r.status_code == 501 and "not converted" in r.json()["detail"]
     assert c.get("/api/raw/5/").text == "5"                                      # re_path unnamed group -> positional
@@ -115,5 +117,34 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "17 routes translated, 2 TODO" in capsys.readouterr().err
+    assert "24 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
+
+
+def test_dates_m2m_session_user(tmp_path, monkeypatch):
+    _, _, c, m = _app(tmp_path, monkeypatch)
+    for t, p in (("a", 1), ("b", 5), ("c", 9)):
+        c.post("/api/notes/new/", json={"title": t, "priority": p})
+    import datetime
+    y = datetime.datetime.now().year
+    assert c.get("/api/stats/?year=%d" % y).json() == {"year": y, "count": 3, "high_this_year": 2}   # __year, __gte, __range
+    assert c.get("/api/stats/?year=1999").json()["count"] == 0
+    r = c.post("/api/boards/", json={"name": "todo", "notes": [1, 3]})          # ManyToMany set()
+    assert r.status_code == 201 and r.json() == {"id": 1, "notes": [3, 1]}
+    assert c.post("/api/boards/", json={}).status_code == 400
+    assert c.post("/api/boards/1/add/2/").json() == {"notes": [3, 2, 1]}         # add()
+    assert c.post("/api/boards/1/add/2/").json() == {"notes": [3, 2, 1]}         # no duplicate
+    assert c.post("/api/boards/1/add/99/").status_code == 404
+    assert c.get("/api/boards/1/").json() == {"name": "todo", "notes": ["c", "b", "a"], "count": 3}
+    assert c.get("/api/boards/9/").status_code == 404
+    assert c.get("/api/boards/having/2/").json() == {"boards": ["todo"]}         # notes__id
+    assert c.get("/api/boards/having/7/").json() == {"boards": []}
+    assert c.get("/api/boards/having/7/?q=B").json() == {"boards": ["todo"]}     # notes__title__icontains
+    assert c.get("/api/visits/").json() == {"visits": 1, "user": "AnonymousUser", "auth": False}   # session + user
+    assert c.get("/api/visits/").json()["visits"] == 2
+    assert c.get("/api/whoami/").json() == {"user": ""}
+    class U:
+        username = "taro"
+        is_authenticated = True
+    m._dj.USER_LOADER = lambda request: U()
+    assert c.get("/api/whoami/").json() == {"user": "taro"}

@@ -34,8 +34,8 @@ QS_OK = {"all", "filter", "exclude", "get", "create", "get_or_create", "count", 
 QS_BAD = {"annotate", "aggregate", "raw", "extra", "bulk_create",
           "bulk_update", "distinct", "only", "defer", "using", "in_bulk", "iterator", "union", "intersection",
           "difference", "select_for_update", "update_or_create", "latest", "earliest", "dates", "datetimes"}
-UNSUP_LOOKUPS = {"year", "month", "day", "week_day", "iso_week_day", "week", "iso_year", "quarter", "date", "time",
-                 "hour", "minute", "second", "regex", "iregex", "range", "search", "contained_by", "overlap",
+UNSUP_LOOKUPS = {"week_day", "iso_week_day", "week", "iso_year", "quarter", "time",
+                 "hour", "minute", "second", "regex", "iregex", "search", "contained_by", "overlap",
                  "has_key", "has_keys", "has_any_keys", "trigram_similar", "unaccent"}
 LOOKUPS = {"exact", "iexact", "gt", "gte", "lt", "lte", "in", "contains", "icontains", "startswith",
            "istartswith", "endswith", "iendswith", "isnull"}
@@ -385,6 +385,7 @@ class _ReqTx(ast.NodeTransformer):
         self.cls_attrs = set(cls_attrs)
         self.post = False
         self.body = False
+        self.session = False
         self.problems: List[str] = []
 
     def _is_req(self, n) -> bool:
@@ -438,6 +439,11 @@ class _ReqTx(ast.NodeTransformer):
             if a == "body":
                 self.body = True
                 return ast.Name("_raw", ast.Load())
+            if a == "user":
+                return _expr("_dj.user(%s)" % R)
+            if a == "session":
+                self.session = True
+                return _expr("_dj.session(%s)" % R)
             if a == "COOKIES":
                 return _expr(R + ".cookies")
             if a in ("path", "path_info"):
@@ -597,6 +603,8 @@ class ModuleOut:
         mod = ast.Module(body=body, type_ignores=[])
         ast.fix_missing_locations(mod)
         problems += tx.problems + self.check(mod, req)
+        if tx.session:
+            self.conv.uses_session = True
         if problems:
             return None, problems
         ann = dict(path_params)
@@ -657,6 +665,9 @@ class ModuleOut:
 # ---- converter ------------------------------------------------------------------------------------
 
 _TPL_REWRITES = [
+    (re.compile(r"{%\s*static\s+(\"[^\"]*\"|'[^']*'|[\w.]+)\s*%}"), r"{{ django_static(\1) }}"),
+    (re.compile(r"{%\s*url\s+((?:\"[^\"]*\"|'[^']*')(?:\s+(?!as\b)(?:[\w.]+=)?(?:\"[^\"]*\"|'[^']*'|[\w.]+))*)\s+as\s+(\w+)\s*%}"),
+     lambda m: "{%% set %s = %s %%}" % (m.group(2), _url_tag(m.group(1))[3:-3])),
     (re.compile(r"{%\s*empty\s*%}"), "{% else %}"),
     (re.compile(r"{%\s*csrf_token\s*%}"), ""),
     (re.compile(r"{%\s*url\s+((?:\"[^\"]*\"|'[^']*')(?:\s+(?!as\b)(?:[\w.]+=)?(?:\"[^\"]*\"|'[^']*'|[\w.]+))*)\s*%}"), lambda m: _url_tag(m.group(1))),
@@ -734,7 +745,7 @@ class Converter:
         app = mo.mod.dotted.split(".")[-2] if "." in mo.mod.dotted else mo.mod.dotted
         table = "%s_%s" % (app, n.name.lower())
         cols = ['sa.Column("id", sa.Integer, primary_key=True)']
-        fields, fks, ordering, methods = [], {}, [], []
+        fields, fks, ordering, methods, m2m = [], {}, [], [], []
         for s in n.body:
             if isinstance(s, ast.ClassDef) and s.name == "Meta":
                 for m in s.body:
@@ -795,6 +806,21 @@ class Converter:
                 default = "''"
             add, now = bool(_const(_kw(call, "auto_now_add"))), bool(_const(_kw(call, "auto_now")))
             extra = ", unique=True" if _const(_kw(call, "unique")) else ""
+            if kind == "ManyToManyField":
+                target = call.args[0] if call.args else _kw(call, "to")
+                tname = _const(target) if isinstance(target, ast.Constant) else (target.id if isinstance(target, ast.Name) else None)
+                if not tname or tname == "self" or "." in tname or _kw(call, "through") is not None:
+                    self.rep.problem(where, "%s.%s: ManyToManyField(%s) is not converted (self, other app or through=)" % (n.name, fname, ast.unparse(call)[len("models.ManyToManyField("):-1]))
+                    continue
+                ttable = self._table_of(mo, tname, app)
+                own, other = n.name.lower() + "_id", tname.lower() + "_id"
+                m2m.append("%r: (%r, sa.Table(%r, _dj.metadata, sa.Column(\"id\", sa.Integer, primary_key=True), "
+                           "sa.Column(%r, sa.Integer, sa.ForeignKey(\"%s.id\"), nullable=False), "
+                           "sa.Column(%r, sa.Integer, sa.ForeignKey(\"%s.id\"), nullable=False), sa.UniqueConstraint(%r, %r)), %r, %r)"
+                           % (fname, tname, "%s_%s" % (table, fname), own, table, other, ttable, own, other, own, other))
+                if _kw(call, "related_name") is not None:
+                    self.rep.note("%s.%s: the reverse accessor related_name=%s is not generated; query from %s instead" % (n.name, fname, ast.unparse(_kw(call, "related_name")), n.name))
+                continue
             if kind in ("ForeignKey", "OneToOneField"):
                 target = call.args[0] if call.args else _kw(call, "to")
                 tname = _const(target) if isinstance(target, ast.Constant) else (target.id if isinstance(target, ast.Name) else None)
@@ -836,6 +862,7 @@ class Converter:
                  "    _table = sa.Table(%r, _dj.metadata,\n        %s)" % (table, ",\n        ".join(cols)),
                  "    _fields = (%s)" % "".join("(%r, %r, %s, %s, %s), " % f for f in fields),
                  "    _fks = %r" % fks,
+                 "    _m2m = {%s}" % ",\n            ".join(m2m),
                  "    _ordering = %r" % (tuple(ordering),),
                  "    objects = _dj.Manager()"]
         for m in methods:
@@ -990,6 +1017,7 @@ class Converter:
 
     def convert(self, out_dir: str) -> Tuple[int, int]:
         st = self.proj.settings
+        self.uses_session = False
         self.csrf = any("CsrfViewMiddleware" in str(m) for m in (st.get("MIDDLEWARE") or []))
         self.extra: List[str] = []
         root_urls = st.get("ROOT_URLCONF")
@@ -1035,6 +1063,16 @@ class Converter:
             if "sa." in text:
                 text = text.replace("import _django_compat as _dj\n", "import _django_compat as _dj\nimport sqlalchemy as sa\n", 1)
             _write(os.path.join(out_dir, mo.mod.out + ".py"), text)
+        static_dirs = []
+        for dp, dns, fns in os.walk(self.root):
+            dns[:] = [d for d in dns if d not in ("__pycache__", ".git", "node_modules", ".venv", "venv")]
+            if os.path.basename(dp) == "static" and dp not in static_dirs:
+                static_dirs.append(dp)
+                dns[:] = []
+        for sd in static_dirs:
+            shutil.copytree(sd, os.path.join(out_dir, "static"), dirs_exist_ok=True)
+        surl = st.get("STATIC_URL", "static/")
+        surl = "/" + str(surl).strip("/") + "/"
         for name, (src, _) in self.templates.items():
             _write(os.path.join(out_dir, "templates", *name.split("/")), src)
         limit = st.get("DATA_UPLOAD_MAX_MEMORY_SIZE", 2621440)
@@ -1055,6 +1093,7 @@ class Converter:
             "import _django_compat as _dj",
             "",
             "_dj.BODY_LIMIT = %r  # settings.DATA_UPLOAD_MAX_MEMORY_SIZE" % limit,
+            "_dj.STATIC_URL = %r" % surl,
             "app = FastAPI()",
             "_dj.APP = app",
             "app.add_middleware(_dj.BodyLimit)",
@@ -1062,6 +1101,15 @@ class Converter:
         main += ["_dj.converter(%r, %r)" % (c, rx) for rx, c in urls.regex_conv.items()]
         main += ["", ""] + ["import %s" % mo.mod.out for mo in self.outs.values()]
         main += ["", "_dj.create_tables()", "", ""] + self.extra + [""] + reg
+        if static_dirs:
+            main += ["", "from fastapi.staticfiles import StaticFiles", "",
+                     "app.mount(%r, StaticFiles(directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')), name='static')" % surl.rstrip("/")]
+            self.rep.note("Static files from %s are served at %s (Django serves them only with DEBUG / runserver; in production use a web server)."
+                          % (", ".join(os.path.relpath(d, self.root).replace(os.sep, "/") for d in static_dirs), surl))
+        if self.uses_session:
+            age = st.get("SESSION_COOKIE_AGE", 1209600)
+            main += ["", "_dj.session_middleware(app, max_age=%r)  # signing key: environment variable DJANGO_SECRET_KEY" % age]
+            self.rep.note("request.session uses Starlette's signed cookie `sessionid` (about 4 KB max). Set the environment variable DJANGO_SECRET_KEY; without it a random key is used and sessions end at restart. Django's database sessions are not read.")
         main += ["", "_dj.ROUTE_PARAMS = %r" % route_params, "", "rfastapi.accelerate(app)  # after every route is registered", ""]
         _write(os.path.join(out_dir, "main.py"), "\n".join(main))
         _write(os.path.join(out_dir, "requirements.txt"),
