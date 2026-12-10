@@ -899,7 +899,9 @@ class _FileSystemStorage:
         return name
 
     def save(self, name, content, max_length=None):
-        name = self.get_available_name(str(name).replace("\\", "/"))
+        name = str(name).replace("\\", "/")
+        self.path(name)  # validate before and after get_available_name (lesson of CVE-2024-39330)
+        name = self.get_available_name(name)
         full = self.path(name)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         if hasattr(content, "chunks"):
