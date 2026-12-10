@@ -391,6 +391,9 @@ class Model:
         cls.DoesNotExist = type("DoesNotExist", (ObjectDoesNotExist,), {})
         cls.MultipleObjectsReturned = type("MultipleObjectsReturned", (MultipleObjectsReturned,), {})
         MODELS[cls.__name__] = cls
+        for fname, (kind, _) in cls.__dict__.get("_form_fields", {}).items():
+            if kind == "FileField":
+                setattr(cls, fname, _FileDescriptor(fname))
 
     def __init__(self, **kw):
         self.id = kw.pop("pk", kw.pop("id", None))
@@ -425,7 +428,8 @@ class Model:
         return self.id
 
     def _row(self):
-        return {col: getattr(self, col) for _, col, _, _, _ in self._fields}
+        return {col: (str(v) if isinstance(v, FieldFile) else v)
+                for col, v in ((col, getattr(self, col)) for _, col, _, _, _ in self._fields)}
 
     def save(self, *a, **kw):
         for _, col, _, add, now in self._fields:
@@ -1147,3 +1151,58 @@ class _Mail:
 mail = _Mail()
 send_mail = mail.send_mail
 send_mass_mail = mail.send_mass_mail
+
+
+# ---- FieldFile: the value of a models.FileField (a str subclass holding the stored name) ----------
+
+class FieldFile(str):
+    """Like Django's FieldFile: .name, .url, .path, .size, .open(), .delete(); false when empty."""
+
+    @property
+    def name(self):
+        return str(self) or None
+
+    def _require_file(self):
+        if not self:
+            raise ValueError("The '%s' attribute has no file associated with it." % self._field)
+
+    @property
+    def url(self):
+        self._require_file()
+        return default_storage.url(str(self))
+
+    @property
+    def path(self):
+        self._require_file()
+        return default_storage.path(str(self))
+
+    @property
+    def size(self):
+        self._require_file()
+        return default_storage.size(str(self))
+
+    def open(self, mode="rb"):
+        self._require_file()
+        return default_storage.open(str(self), mode)
+
+    def delete(self, save=True):
+        if self:
+            default_storage.delete(str(self))
+        setattr(self._instance, self._field, "")
+        if save:
+            self._instance.save()
+
+
+class _FileDescriptor:
+    def __init__(self, field):
+        self.field = field
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        f = FieldFile(obj.__dict__.get(self.field) or "")
+        f._field, f._instance = self.field, obj
+        return f
+
+    def __set__(self, obj, value):
+        obj.__dict__[self.field] = "" if value is None else str(getattr(value, "name", value) or "")

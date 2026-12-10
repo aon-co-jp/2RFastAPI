@@ -35,6 +35,7 @@ urlpatterns = [
     path("mail/", views.mail_view),
     path("flash/", views.flash),
     path("attach/", views.attach),
+    path("attach/<int:pk>/", views.attachment),
     path("upload-check/", views.upload_check),
     path("form/note/", views.note_form),
     path("form/note/<int:pk>/", views.note_form),

@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (40, 1)
+    assert (ok, todo) == (41, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "40 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "41 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -270,7 +270,7 @@ def test_file_fields(tmp_path, monkeypatch):
     monkeypatch.setenv("DJANGO_MEDIA_ROOT", str(tmp_path / "media"))
     _, _, c, _ = _app(tmp_path, monkeypatch)
     r = c.post("/api/attach/", data={"title": "spec"}, files={"file": ("a b.txt", b"hello", "text/plain")})
-    assert r.status_code == 201 and r.json() == {"id": 1, "title": "spec", "file": "docs/a b.txt", "url": "/media/docs/a%20b.txt"}
+    assert r.status_code == 201 and r.json() == {"id": 1, "title": "spec", "file": "docs/a b.txt", "url": "/media/docs/a%20b.txt", "size": 5}
     assert (tmp_path / "media" / "docs" / "a b.txt").read_bytes() == b"hello"
     assert c.post("/api/attach/", data={"title": "x"}).json() == {"errors": {"file": ["This field is required."]}}
     r = c.post("/api/attach/", data={"title": "x"}, files={"file": ("e.txt", b"", "text/plain")})
@@ -281,3 +281,14 @@ def test_file_fields(tmp_path, monkeypatch):
     assert r.json() == {"name": "short.txt", "size": 3}
     r = c.post("/api/upload-check/", files={"doc": ("much-too-long.txt", b"abc", "text/plain")})
     assert r.json() == {"errors": {"doc": ["Ensure this filename has at most 12 characters (it has 17)."]}}
+
+
+def test_field_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("DJANGO_MEDIA_ROOT", str(tmp_path / "media"))
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    c.post("/api/attach/", data={"title": "t"}, files={"file": ("h.txt", b"hello!", "text/plain")})
+    assert c.get("/api/attach/1/").json() == {"id": 1, "file": "docs/h.txt", "url": "/media/docs/h.txt", "head": "hello"}
+    assert c.get("/api/attach/1/?drop=1").json() == {"id": 1, "file": None}          # FieldFile.delete()
+    assert not (tmp_path / "media" / "docs" / "h.txt").exists()
+    assert c.get("/api/attach/1/").json() == {"id": 1, "file": None}                  # saved as ''
+    assert c.get("/api/attach/9/").status_code == 404
