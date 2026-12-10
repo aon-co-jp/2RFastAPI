@@ -21,7 +21,7 @@ COMPAT = {
     "HttpResponseGone", "HttpResponseServerError", "HttpResponseNotAllowed", "HttpResponseNotModified",
     "HttpResponseRedirect", "HttpResponsePermanentRedirect", "Http404", "PermissionDenied", "SuspiciousOperation",
     "BadRequest", "ObjectDoesNotExist", "MultipleObjectsReturned", "reverse", "redirect", "render",
-    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "default_storage", "SuspiciousFileOperation", "cache", "caches",
+    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "default_storage", "SuspiciousFileOperation", "cache", "caches", "send_mail", "send_mass_mail", "mail", "BadHeaderError",
 }
 DEC_METHODS = {"require_POST": ["POST"], "require_GET": ["GET"], "require_safe": ["GET", "HEAD"]}
 DEC_GUARD = {"login_required", "permission_required", "user_passes_test", "staff_member_required"}
@@ -1136,6 +1136,12 @@ class Converter:
                           % (mroot if isinstance(mroot, str) and os.path.isabs(mroot) else "`media/` next to main.py"))
         else:
             main_storage = []
+        if any("django.core.mail" in m.src for m in self.proj.mods.values()):
+            em = {k: st[k] for k in ("EMAIL_BACKEND", "EMAIL_HOST", "EMAIL_PORT", "EMAIL_HOST_USER", "EMAIL_USE_TLS",
+                                      "EMAIL_USE_SSL", "EMAIL_TIMEOUT", "DEFAULT_FROM_EMAIL") if isinstance(st.get(k), (str, int, bool))}
+            main_storage = main_storage + ["_dj.EMAIL.update(%r)" % em]
+            self.rep.note("django.core.mail: EMAIL_BACKEND %s (smtp, console, locmem and dummy are converted; file and custom backends fall back to console). The SMTP password is read only from the environment variable DJANGO_EMAIL_HOST_PASSWORD; EMAIL_HOST_PASSWORD in settings.py is never copied."
+                          % em.get("EMAIL_BACKEND", "smtp (Django's default)"))
         if any("django.core.cache" in m.src for m in self.proj.mods.values()):
             self.rep.note("django.core.cache is an in-process memory cache (like LocMemCache), per worker process and lost on restart. A shared backend (Redis, Memcached, database) configured in CACHES is not converted; with several workers each has its own cache.")
         surl = st.get("STATIC_URL", "static/")

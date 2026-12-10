@@ -1066,3 +1066,79 @@ class _Caches(dict):
 
 caches = _Caches()
 cache = caches["default"]
+
+
+# ---- django.core.mail (send_mail, send_mass_mail, mail.outbox) -------------------------------------
+
+EMAIL = {}
+
+
+class BadHeaderError(ValueError):
+    pass
+
+
+class _Mail:
+    outbox = []          # filled by the locmem backend, as django.core.mail.outbox
+
+    @staticmethod
+    def _backend():
+        b = os.environ.get("DJANGO_EMAIL_BACKEND") or EMAIL.get("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
+        return b.rsplit(".", 2)[-2] if "." in b else b
+
+    def _message(self, subject, body, from_email, to, html_message=None):
+        from email.message import EmailMessage
+        from_email = from_email or EMAIL.get("DEFAULT_FROM_EMAIL", "webmaster@localhost")
+        for v in [subject, from_email] + list(to):
+            if "\n" in str(v) or "\r" in str(v):
+                raise BadHeaderError("Header values can't contain newlines (got %r)" % v)
+        m = EmailMessage()
+        m["Subject"], m["From"], m["To"] = subject, from_email, ", ".join(to)
+        m.set_content(body)
+        if html_message:
+            m.add_alternative(html_message, subtype="html")
+        return m
+
+    def _send(self, messages, fail_silently, auth_user=None, auth_password=None):
+        kind = self._backend()
+        messages = [m for m in messages if m["To"]]
+        try:
+            if kind == "dummy":
+                return len(messages)
+            if kind == "locmem":
+                self.outbox.extend(messages)
+                return len(messages)
+            if kind != "smtp":
+                for m in messages:
+                    print(m.as_string(), "-" * 79, sep="\n", flush=True)
+                return len(messages)
+            import smtplib
+            host, port = EMAIL.get("EMAIL_HOST", "localhost"), int(EMAIL.get("EMAIL_PORT", 25))
+            timeout = EMAIL.get("EMAIL_TIMEOUT")
+            cls = smtplib.SMTP_SSL if EMAIL.get("EMAIL_USE_SSL") else smtplib.SMTP
+            with cls(host, port, timeout=timeout) as s:
+                if EMAIL.get("EMAIL_USE_TLS"):
+                    s.starttls()
+                user = auth_user if auth_user is not None else EMAIL.get("EMAIL_HOST_USER", "")
+                pw = auth_password if auth_password is not None else os.environ.get("DJANGO_EMAIL_HOST_PASSWORD", "")
+                if user and pw:
+                    s.login(user, pw)
+                for m in messages:
+                    s.send_message(m)
+            return len(messages)
+        except Exception:
+            if not fail_silently:
+                raise
+            return 0
+
+    def send_mail(self, subject, message, from_email, recipient_list, fail_silently=False, auth_user=None,
+                  auth_password=None, connection=None, html_message=None):
+        return self._send([self._message(subject, message, from_email, recipient_list, html_message)],
+                          fail_silently, auth_user, auth_password)
+
+    def send_mass_mail(self, datatuple, fail_silently=False, auth_user=None, auth_password=None, connection=None):
+        return self._send([self._message(*d) for d in datatuple], fail_silently, auth_user, auth_password)
+
+
+mail = _Mail()
+send_mail = mail.send_mail
+send_mass_mail = mail.send_mass_mail

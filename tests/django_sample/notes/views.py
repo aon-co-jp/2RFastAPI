@@ -1,7 +1,9 @@
 import json
 
 from django.core.cache import cache
-from django.core.mail import send_mail
+from django.contrib import messages
+from django.core import mail
+from django.core.mail import BadHeaderError, send_mail
 from django.core.files.storage import default_storage
 
 from django.contrib.auth.decorators import login_required
@@ -228,9 +230,20 @@ def cached(request):
     return JsonResponse({"hits": hits, "short": cache.get("short"), "missing": cache.get_or_set("lazy", lambda: "made")})
 
 
-def mail(request):
-    send_mail("hi", "body", "a@example.com", ["b@example.com"])
-    return JsonResponse({"sent": True})
+@csrf_exempt
+@require_POST
+def mail_view(request):
+    try:
+        n = send_mail(request.POST.get("subject", "hi"), "body", None, [request.POST.get("to", "b@example.com")])
+    except BadHeaderError:
+        return JsonResponse({"error": "bad header"}, status=400)
+    last = mail.outbox[-1] if mail.outbox else None
+    return JsonResponse({"sent": n, "outbox": len(mail.outbox), "subject": last["Subject"], "from": last["From"]})
+
+
+def flash(request):
+    messages.success(request, "saved")
+    return redirect("/")
 
 
 def tag_notes(request, name):

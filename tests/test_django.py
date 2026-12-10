@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (37, 1)
+    assert (ok, todo) == (38, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("send_mail", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
+    for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -102,7 +102,7 @@ def test_post_form_reverse_reroute(tmp_path, monkeypatch):
 
 def test_not_converted_answer_501(tmp_path, monkeypatch):
     _, _, c, m = _app(tmp_path, monkeypatch)
-    for p in ("/api/mail/",):
+    for p in ("/api/flash/",):
         r = c.get(p)
         assert r.status_code == 501 and "not converted" in r.json()["detail"]
     assert c.get("/api/raw/5/").text == "5"                                      # re_path unnamed group -> positional
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "37 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "38 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -256,3 +256,11 @@ def test_cache(tmp_path, monkeypatch):
     time.sleep(0.4)
     assert c.get("/api/cached/").json()["short"] is None                    # expired
     assert c.get("/api/cached/?ttl=0").json()["short"] is None              # timeout 0 = not stored
+
+
+def test_send_mail(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    r = c.post("/api/mail/", data={"subject": "Hello"})
+    assert r.json() == {"sent": 1, "outbox": 1, "subject": "Hello", "from": "noreply@example.com"}
+    assert c.post("/api/mail/", data={"subject": "a\nBcc: x@evil.test"}).status_code == 400   # header injection
+    assert c.post("/api/mail/", data={"subject": "ok"}).json()["outbox"] == 2
