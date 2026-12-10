@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (41, 1)
+    assert (ok, todo) == (43, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "41 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "43 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -292,3 +292,20 @@ def test_field_file(tmp_path, monkeypatch):
     assert not (tmp_path / "media" / "docs" / "h.txt").exists()
     assert c.get("/api/attach/1/").json() == {"id": 1, "file": None}                  # saved as ''
     assert c.get("/api/attach/9/").status_code == 404
+
+
+def test_modelform_m2m(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    for t in ("a", "b", "c"):
+        c.post("/api/notes/new/", json={"title": t})
+    r = c.post("/api/form/board/", json={"name": "work", "notes": [1, "3"]})
+    assert r.json() == {"id": 1, "name": "WORK", "notes": [1, 3]}
+    r = c.post("/api/form/board/", data={"name": "home", "notes": ["2", "3"]})          # form data, repeated key
+    assert sorted(r.json()["notes"]) == [2, 3]
+    assert c.post("/api/form/board/1/", json={"name": "w2", "notes": [2]}).json()["notes"] == [2]
+    assert c.post("/api/form/board/", json={"name": "x", "notes": [99]}).json() == {
+        "errors": {"notes": ["Select a valid choice. 99 is not one of the available choices."]}}
+    assert c.post("/api/form/board/", json={"name": "x", "notes": "1"}).json() == {"errors": {"notes": ["Enter a list of values."]}}
+    assert c.post("/api/form/board/", json={"name": "x", "notes": ["z"]}).json() == {
+        "errors": {"notes": ["\u201cz\u201d is not a valid value."]}}
+    assert c.post("/api/form/board/", json={"name": "x"}).json() == {"errors": {"notes": ["This field is required."]}}

@@ -1,7 +1,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
 
-from .models import Attachment, Note
+from .models import Attachment, Board, Note
 
 
 class ContactForm(forms.Form):
@@ -38,3 +38,9 @@ class AttachmentForm(forms.ModelForm):
 
 class UploadForm(forms.Form):
     doc = forms.FileField(max_length=12)
+
+
+class BoardForm(forms.ModelForm):
+    class Meta:
+        model = Board
+        fields = ["name", "notes"]

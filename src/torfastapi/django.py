@@ -835,6 +835,7 @@ class Converter:
                 if tname == "self":
                     tname = n.name
                 sym = selfref and _const(_kw(call, "symmetrical")) is not False
+                formf[fname] = (kind, dict(fopts, to=tname))
                 ttable = table if selfref else self._table_of(mo, tname, app)
                 if selfref:
                     own, other = "from_%s_id" % n.name.lower(), "to_%s_id" % n.name.lower()

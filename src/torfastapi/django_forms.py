@@ -198,6 +198,36 @@ class FileField(Field):
         return super().clean(value)
 
 
+class ModelMultipleChoiceField(Field):
+    """A list of primary keys -> list of model objects (Django's messages for list, invalid_choice, invalid_pk_value)."""
+
+    def __init__(self, queryset, **kw):
+        super().__init__(**kw)
+        self.queryset = queryset
+
+    def to_python(self, value):
+        if value in EMPTY:
+            return []
+        if not isinstance(value, (list, tuple)):
+            raise ValidationError(self.msg("invalid_list", "Enter a list of values."), code="invalid_list")
+        keys = []
+        for v in value:
+            v = getattr(v, "pk", v)
+            try:
+                keys.append(int(str(v).strip()))
+            except ValueError:
+                raise ValidationError(self.msg("invalid_pk_value", "\u201c%s\u201d is not a valid value." % v), code="invalid_pk_value")
+        found = {o.pk: o for o in self.queryset.filter(pk__in=keys)}
+        for k in keys:
+            if k not in found:
+                raise ValidationError(self.msg("invalid_choice", "Select a valid choice. %s is not one of the available choices." % k), code="invalid_choice")
+        return [found[k] for k in dict.fromkeys(keys)]
+
+    def validate(self, value):
+        if self.required and not value:
+            raise ValidationError(self.msg("required", "This field is required."), code="required")
+
+
 class ModelChoiceField(Field):
     def __init__(self, queryset, **kw):
         super().__init__(**kw)
@@ -253,6 +283,8 @@ class Form(metaclass=_FormMeta):
         self._errors = None
 
     def _value(self, name):
+        if isinstance(self.fields.get(name), ModelMultipleChoiceField) and hasattr(self.data, "getlist"):
+            return self.data.getlist(name)          # form data: ?tags=1&tags=2
         return self.data.get(name) if hasattr(self.data, "get") else None
 
     @property
@@ -405,6 +437,9 @@ class _ModelFormMeta(_FormMeta):
             if kind in ("ForeignKey", "OneToOneField"):
                 from _django_compat import MODELS
                 field = ModelChoiceField(MODELS[opts["to"]].objects.all(), required=required)
+            elif kind == "ManyToManyField":
+                from _django_compat import MODELS
+                field = ModelMultipleChoiceField(MODELS[opts["to"]].objects.all(), required=required)
             elif opts.get("choices"):
                 field = ChoiceField(choices=opts["choices"], required=required)
             elif kind in _MODEL_FIELD:
@@ -431,7 +466,10 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
         if instance is not None:
             for fname in self.base_fields:
                 kind = self._model._form_fields.get(fname, ("", {}))[0]
-                init[fname] = getattr(instance, fname + "_id" if kind in ("ForeignKey", "OneToOneField") else fname, None)
+                if kind == "ManyToManyField":
+                    init[fname] = [o.pk for o in getattr(instance, fname).all()] if instance.id is not None else []
+                else:
+                    init[fname] = getattr(instance, fname + "_id" if kind in ("ForeignKey", "OneToOneField") else fname, None)
         init.update(initial or {})
         self._pending_files = {}
         super().__init__(data, files, init, **kw)
@@ -443,6 +481,8 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
                 setattr(self.instance, k + "_id", getattr(v, "pk", v))
             elif kind == "FileField":
                 self._pending_files[k] = v
+            elif kind == "ManyToManyField":
+                pass                                    # written by save_m2m() after the instance has an id
             elif k in self._model._form_fields:
                 setattr(self.instance, k, v)
 
@@ -461,4 +501,14 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
                     name = (folder.rstrip("/") + "/" if folder else "") + v.name.replace("\\", "/").rsplit("/", 1)[-1]
                     setattr(self.instance, k, default_storage.save(name, v, max_length=opts.get("max_length", 100)))
             self.instance.save()
+            self._save_m2m()
+        else:
+            self.save_m2m = self._save_m2m             # as Django: call form.save_m2m() after instance.save()
         return self.instance
+
+    def _save_m2m(self):
+        for k, v in self.cleaned_data.items():
+            if self._model._form_fields.get(k, ("", {}))[0] == "ManyToManyField" and k in self.fields:
+                if self.instance.id is None:
+                    raise ValueError("%r instance needs to have a primary key value before a many-to-many relationship can be used." % self._model.__name__)
+                getattr(self.instance, k).set(v)
