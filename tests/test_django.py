@@ -8,7 +8,7 @@ from torfastapi.cli import main
 from torfastapi.django import convert_django
 
 EX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "django_sample")
-GEN = ("main", "_django_compat", "notes_views", "notes_models")
+GEN = ("main", "_django_compat", "_django_forms", "notes_views", "notes_models", "notes_forms")
 
 
 def _app(out, monkeypatch):
@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (31, 1)
+    assert (ok, todo) == (34, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("default_storage", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "31 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "34 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -194,3 +194,33 @@ def test_self_m2m_regex_week_day(tmp_path, monkeypatch):
     r = c.get("/api/match/", params={"re": "^m"}).json()
     assert r == {"titles": ["milk", "Mail"], "today": 3}                         # __iregex, __week_day
     assert c.get("/api/match/", params={"re": "t$"}).json()["titles"] == ["report"]
+
+
+def test_forms(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    ok = {"name": "taro", "email": "t@example.com", "age": "30", "topic": "bug", "agree": "on"}
+    r = c.post("/api/contact/", data=ok)
+    assert r.status_code == 200 and r.json() == {"ok": {"name": "Taro", "email": "t@example.com", "age": 30, "topic": "bug", "agree": True}}
+    r = c.post("/api/contact/", data={"name": "x" * 21, "email": "bad", "age": "-1", "topic": "zzz"})
+    assert r.status_code == 400 and r.json() == {"errors": {
+        "name": ["Ensure this value has at most 20 characters (it has 21)."],
+        "email": ["Enter a valid email address."],
+        "age": ["Ensure this value is greater than or equal to 0."],
+        "topic": ["Select a valid choice. zzz is not one of the available choices."],
+        "agree": ["This field is required."]}}
+    assert c.post("/api/contact/", data=dict(ok, name="admin")).json() == {"errors": {"name": ["This name is reserved."]}}
+    assert c.post("/api/contact/", data=dict(ok, age="")).json() == {"errors": {"__all__": ["Bug reports need an age (test rule)."]}}
+    assert c.post("/api/contact/", data=dict(ok, age="1.5")).json() == {"errors": {"age": ["Enter a whole number."],
+                                                                       "__all__": ["Bug reports need an age (test rule)."]}}  # clean() runs too, as in Django
+    c.post("/api/notes/new/", json={"title": "seed", "tag": "home"})
+    r = c.post("/api/form/note/", json={"title": "via form", "priority": "4", "tag": 1})
+    assert r.status_code == 201 and r.json() == {"id": 2, "title": "via form", "body": "", "done": False, "priority": 4, "tag": 1}
+    r = c.post("/api/form/note/", json={"title": "", "priority": "x", "tag": 99})
+    assert r.status_code == 400 and r.json() == {"errors": {
+        "title": ["This field is required."],                                   # body has blank=True
+        "priority": ["Enter a whole number."],
+        "tag": ["Select a valid choice. That choice is not one of the available choices."]}}
+    r = c.post("/api/form/note/2/", json={"title": "edited", "body": "b", "priority": 1, "done": True, "tag": 1})
+    assert r.status_code == 200 and r.json() == {"id": 2, "title": "edited", "body": "b", "done": True, "priority": 1, "tag": 1}
+    assert c.post("/api/form/note/2/", json={"title": "x", "priority": 1}).json() == {"errors": {"tag": ["This field is required."]}}
+    assert c.post("/api/form/note/9/", json={}).status_code == 404

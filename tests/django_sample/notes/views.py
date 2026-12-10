@@ -10,6 +10,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from .forms import ContactForm, NoteForm
 from .models import Board, Note, Tag
 
 MAX_TITLE = 100
@@ -244,3 +245,23 @@ def match(request):
     wd = datetime.date.today().isoweekday() % 7 + 1
     return JsonResponse({"titles": list(Note.objects.filter(title__iregex=rx).order_by("id").values_list("title", flat=True)),
                          "today": Note.objects.filter(created__week_day=wd).count()})
+
+
+@csrf_exempt
+@require_POST
+def contact(request):
+    form = ContactForm(request.POST)
+    if not form.is_valid():
+        return JsonResponse({"errors": form.errors}, status=400)
+    return JsonResponse({"ok": form.cleaned_data})
+
+
+@csrf_exempt
+@require_POST
+def note_form(request, pk=None):
+    note = get_object_or_404(Note, pk=pk) if pk else None
+    form = NoteForm(json.loads(request.body or b"{}"), instance=note)
+    if not form.is_valid():
+        return JsonResponse({"errors": form.errors}, status=400)
+    obj = form.save()
+    return JsonResponse(model_to_dict(obj, exclude=["watchers"]), status=200 if pk else 201)

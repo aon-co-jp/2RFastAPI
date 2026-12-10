@@ -383,6 +383,7 @@ class Model:
     _fields = ()       # (name, column_name, default, auto_now_add, auto_now)
     _fks = {}          # attribute -> model name
     _ordering = ()
+    _form_fields = {}  # field -> (Django field class name, options) for ModelForm
     _m2m = {}          # attribute -> (target model name, pivot table, own column, target column)
 
     def __init_subclass__(cls, **kw):
@@ -855,3 +856,8 @@ def model_to_dict(instance, fields=None, exclude=None):
 
 def create_tables():
     metadata.create_all(engine)
+
+
+import _django_forms as forms  # noqa: E402  (django.forms subset)
+
+ValidationError = forms.ValidationError

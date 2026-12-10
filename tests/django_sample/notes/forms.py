@@ -1,0 +1,30 @@
+from django import forms
+from django.core.exceptions import ValidationError
+
+from .models import Note
+
+
+class ContactForm(forms.Form):
+    name = forms.CharField(max_length=20)
+    email = forms.EmailField()
+    age = forms.IntegerField(min_value=0, max_value=150, required=False)
+    topic = forms.ChoiceField(choices=[("bug", "Bug"), ("idea", "Idea")])
+    agree = forms.BooleanField()
+
+    def clean_name(self):
+        name = self.cleaned_data["name"]
+        if name.lower() == "admin":
+            raise ValidationError("This name is reserved.")
+        return name.title()
+
+    def clean(self):
+        data = super().clean()
+        if data.get("topic") == "bug" and not data.get("age"):
+            raise ValidationError("Bug reports need an age (test rule).")
+        return data
+
+
+class NoteForm(forms.ModelForm):
+    class Meta:
+        model = Note
+        fields = ["title", "body", "priority", "done", "tag"]

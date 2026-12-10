@@ -8,6 +8,7 @@ as a comment, and the reason is listed in MIGRATION.md.
 from __future__ import annotations
 
 import ast
+import copy
 import os
 import re
 import shutil
@@ -20,7 +21,7 @@ COMPAT = {
     "HttpResponseGone", "HttpResponseServerError", "HttpResponseNotAllowed", "HttpResponseNotModified",
     "HttpResponseRedirect", "HttpResponsePermanentRedirect", "Http404", "PermissionDenied", "SuspiciousOperation",
     "BadRequest", "ObjectDoesNotExist", "MultipleObjectsReturned", "reverse", "redirect", "render",
-    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone",
+    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError",
 }
 DEC_METHODS = {"require_POST": ["POST"], "require_GET": ["GET"], "require_safe": ["GET", "HEAD"]}
 DEC_GUARD = {"login_required", "permission_required", "user_passes_test", "staff_member_required"}
@@ -603,7 +604,7 @@ class ModuleOut:
             if p not in rest:
                 problems.append("URL captures %s but the view has no such parameter" % p)
         tx = _ReqTx(req, cls, cls_attrs)
-        body = [tx.visit(s) for s in fn.body]
+        body = [tx.visit(copy.deepcopy(s)) for s in fn.body]  # the same view may be translated twice
         mod = ast.Module(body=body, type_ignores=[])
         ast.fix_missing_locations(mod)
         problems += tx.problems + self.check(mod, req)
@@ -752,6 +753,7 @@ class Converter:
         table = "%s_%s" % (app, n.name.lower())
         cols = ['sa.Column("id", sa.Integer, primary_key=True)']
         fields, fks, ordering, methods, m2m, reverse = [], {}, [], [], [], []
+        formf = {}
         for s in n.body:
             if isinstance(s, ast.ClassDef) and s.name == "Meta":
                 for m in s.body:
@@ -800,6 +802,14 @@ class Converter:
                 if k.arg in ("db_column", "db_index", "validators", "through"):
                     self.rep.problem(where, "%s.%s: %s= is ignored" % (n.name, fname, k.arg))
             null = bool(_const(_kw(call, "null")))
+            fopts = {}
+            for k in ("max_length", "blank", "null", "auto_now", "auto_now_add", "editable", "choices"):
+                if _kw(call, k) is not None:
+                    try:
+                        fopts[k] = ast.literal_eval(_kw(call, k))
+                    except ValueError:
+                        if k == "choices":
+                            self.rep.problem(where, "%s.%s: choices=%s is not a literal; ModelForm does not check it" % (n.name, fname, ast.unparse(_kw(call, k))))
             default_n = _kw(call, "default")
             default = "None"
             if default_n is not None:
@@ -860,6 +870,7 @@ class Converter:
                 if kind == "OneToOneField":
                     extra = ", unique=True"
                 cols.append('sa.Column("%s_id", sa.Integer, sa.ForeignKey("%s.id"), nullable=%s%s)' % (fname, ttable, null, extra))
+                formf[fname] = (kind, dict(fopts, to=tname))
                 fields.append((fname, fname + "_id", default, False, False))
                 fks[fname] = tname
                 rel = self._related_name(call, n.name, where, fname)
@@ -869,6 +880,7 @@ class Converter:
             if kind not in FIELD_TYPES:
                 self.rep.problem(where, "%s.%s: models.%s is not converted (field left out)" % (n.name, fname, kind))
                 continue
+            formf[fname] = (kind, fopts)
             typ = "sa." + FIELD_TYPES[kind]
             ml = _const(_kw(call, "max_length"))
             if FIELD_TYPES[kind] == "String":
@@ -882,6 +894,7 @@ class Converter:
                  "    _table = sa.Table(%r, _dj.metadata,\n        %s)" % (table, ",\n        ".join(cols)),
                  "    _fields = (%s)" % "".join("(%r, %r, %s, %s, %s), " % f for f in fields),
                  "    _fks = %r" % fks,
+                 "    _form_fields = %r" % formf,
                  "    _m2m = {%s}" % ",\n            ".join(m2m),
                  "    _ordering = %r" % (tuple(ordering),),
                  "    objects = _dj.Manager()"]
@@ -1097,6 +1110,7 @@ class Converter:
         os.makedirs(out_dir, exist_ok=True)
         here = os.path.dirname(os.path.abspath(__file__))
         shutil.copyfile(os.path.join(here, "django_runtime.py"), os.path.join(out_dir, "_django_compat.py"))
+        shutil.copyfile(os.path.join(here, "django_forms.py"), os.path.join(out_dir, "_django_forms.py"))
         for dotted, mo in list(self.outs.items()):
             text = mo.render()
             if "sa." in text:
