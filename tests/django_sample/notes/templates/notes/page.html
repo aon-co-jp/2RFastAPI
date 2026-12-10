@@ -1,0 +1,7 @@
+{% load static %}
+<h1>{{ note.title }}</h1>
+<ul>
+{% for o in others %}<li>{{ forloop.counter }}. {{ o.title|default:"(untitled)" }}</li>
+{% empty %}<li>no other notes</li>
+{% endfor %}
+</ul>

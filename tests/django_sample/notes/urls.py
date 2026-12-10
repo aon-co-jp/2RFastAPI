@@ -1,0 +1,24 @@
+from django.urls import path, re_path
+
+from . import views
+from .views import NoteView
+
+app_name = "notes"
+
+urlpatterns = [
+    path("hello/<str:name>/", views.hello, name="hello"),
+    path("ping/", views.ping),
+    path("notes/", views.note_list, name="list"),
+    path("notes/new/", views.note_create, name="create"),
+    path("notes/<int:pk>/", NoteView.as_view(), name="detail"),
+    path("notes/<int:pk>/page/", views.note_page),
+    path("notes/<slug:word>/search/", views.search),
+    path("form/", views.form_page),
+    path("tags/", views.tags),
+    path("echo/", views.echo),
+    path("whoami/", views.whoami),
+    path("private/", views.private),
+    path("go/<int:pk>/", views.go),
+    re_path(r"^archive/(?P<year>[0-9]{4})/$", views.archive, name="archive"),
+    re_path(r"^raw/(\d+)/$", views.raw_number),
+]

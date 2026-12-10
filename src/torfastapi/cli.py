@@ -27,7 +27,15 @@ def main(argv=None) -> int:
     lv = sub.add_parser("laravel", help="convert Laravel routes/web.php and routes/api.php")
     lv.add_argument("path")
     lv.add_argument("-o", "--output", required=True)
+    dj = sub.add_parser("django", help="convert a Django project (folder with manage.py) to FastAPI / RFastAPI code + MIGRATION.md")
+    dj.add_argument("path")
+    dj.add_argument("-o", "--output", required=True)
     ns = ap.parse_args(argv)
+    if ns.cmd == "django":
+        from .django import convert_django
+        ok, todo = convert_django(ns.path, ns.output)
+        print("wrote %s (%d routes translated, %d TODO -> 501; see MIGRATION.md)" % (os.path.join(ns.output, "main.py"), ok, todo), file=sys.stderr)
+        return 0
     if ns.cmd == "laravel":
         from .laravel import convert_laravel
         ok, todo = convert_laravel(ns.path, ns.output)

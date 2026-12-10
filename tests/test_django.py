@@ -1,0 +1,113 @@
+import importlib
+import os
+import sys
+
+from fastapi.testclient import TestClient
+
+from torfastapi.cli import main
+from torfastapi.django import convert_django
+
+EX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "django_sample")
+GEN = ("main", "_django_compat", "notes_views", "notes_models")
+
+
+def _app(out, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + os.path.join(str(out), "t.db"))
+    ok, todo = convert_django(EX, str(out))
+    for m in GEN:
+        sys.modules.pop(m, None)
+    monkeypatch.syspath_prepend(str(out))
+    main_mod = importlib.import_module("main")
+    return ok, todo, TestClient(main_mod.app), main_mod
+
+
+def test_counts_and_report(tmp_path, monkeypatch):
+    ok, todo, _, _ = _app(tmp_path, monkeypatch)
+    assert (ok, todo) == (14, 2)
+    rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
+    for s in ("request.user", "{% csrf_token %}", "ManyToManyField", "^raw/(", "login_required",
+              "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
+        assert s in rep, s
+
+
+def test_function_views_and_templates(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    assert c.get("/").text.strip() == "<h1>Notes home</h1>"                     # TemplateView.as_view
+    r = c.get("/api/hello/Taro/")
+    assert r.status_code == 200 and r.text.strip() == "<p>Hello, Taro!</p>"       # render() + Jinja2
+    assert c.get("/api/hello/<b>/").text.strip() == "<p>Hello, &lt;b&gt;!</p>"   # autoescape kept
+    r = c.get("/api/ping/")
+    assert r.text == "pong" and r.headers["content-type"].startswith("text/plain")
+    assert c.post("/api/ping/").status_code == 405                              # @require_GET
+    r = c.get("/old/", follow_redirects=False)                                  # RedirectView
+    assert r.status_code == 302 and r.headers["location"] == "/api/notes/"
+
+
+def test_models_crud(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    r = c.post("/api/notes/new/", json={"title": "buy milk", "priority": 2, "tag": "home"})
+    assert r.status_code == 201
+    first = r.json()
+    assert first == {"id": 1, "title": "buy milk", "body": "", "done": False, "priority": 2, "tag": 1}
+    c.post("/api/notes/new/", json={"title": "write report", "priority": 5})
+    c.post("/api/notes/new/", json={"title": "milk again"})
+    d = c.get("/api/notes/").json()
+    assert d["count"] == 3 and [n["title"] for n in d["notes"]] == ["write report", "buy milk", "milk again"]  # Meta.ordering
+    assert c.get("/api/notes/?q=MILK").json()["count"] == 2                      # title__icontains
+    assert c.get("/api/notes/?limit=1").json()["notes"][0]["title"] == "write report"
+    assert c.get("/api/notes/1/").json()["tag_name"] == "home"                  # ForeignKey access
+    assert c.put("/api/notes/1/", json={"done": True}).json()["done"] is True   # class view PUT
+    assert c.get("/api/notes/?done=1").json()["count"] == 1
+    assert c.get("/api/notes/milk/search/").json()["hits"] == [{"id": 1, "title": "buy milk"}, {"id": 3, "title": "milk again"}]
+    page = c.get("/api/notes/1/page/").text                                     # {% for %}{% empty %} + forloop
+    assert "1. milk again" in page and "2. write report" in page
+    assert c.delete("/api/notes/2/").status_code == 204
+    assert c.get("/api/notes/2/").status_code == 404                            # get_object_or_404
+    assert c.delete("/api/notes/2/").status_code == 404                         # raise Http404
+    assert c.patch("/api/notes/1/").status_code == 405                          # method not on the View
+
+
+def test_errors_and_body_limit(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    assert c.post("/api/notes/new/", content=b"{bad", headers={"content-type": "application/json"}).status_code == 400
+    assert c.post("/api/notes/new/", json={"title": ""}).status_code == 400
+    assert c.post("/api/notes/new/", json={"title": "x" * 101}).status_code == 400
+    assert c.get("/api/notes/abc/").status_code == 404                           # <int:pk> does not match
+    assert c.get("/api/nothing/").status_code == 404
+    r = c.post("/api/echo/", content=b"a" * 1024)
+    assert r.status_code == 200 and r.json()["length"] == 1024                   # at the limit
+    assert c.post("/api/echo/", content=b"a" * 1025).status_code == 400          # DATA_UPLOAD_MAX_MEMORY_SIZE
+    assert c.get("/api/echo/", headers={"X-Agent": "t1"}).json()["agent"] == "t1"   # request.META["HTTP_X_AGENT"]
+
+
+def test_post_form_reverse_reroute(tmp_path, monkeypatch):
+    _, _, c, m = _app(tmp_path, monkeypatch)
+    r = c.post("/api/tags/", data={"name": "work"})                              # request.POST
+    assert r.status_code == 201 and r.json() == {"id": 1, "created": True}
+    assert c.post("/api/tags/", data={"name": "work"}).status_code == 200
+    assert c.post("/api/tags/", data={}).status_code == 400
+    assert c.get("/api/tags/").json() == {"tags": ["work"]}
+    assert c.delete("/api/tags/").status_code == 405                             # require_http_methods
+    r = c.get("/api/go/7/", follow_redirects=False)                              # redirect("notes:detail", pk=..)
+    assert r.status_code == 302 and r.headers["location"] == "/api/notes/7/"
+    assert c.get("/api/archive/2026/").json() == {"archive": "2026", "count": 0}  # re_path named group
+    assert c.get("/api/archive/26/").status_code == 404
+    assert m._dj.reverse("notes:archive", args=["2025"]) == "/api/archive/2025/"
+
+
+def test_not_converted_answer_501(tmp_path, monkeypatch):
+    _, _, c, m = _app(tmp_path, monkeypatch)
+    for p in ("/api/whoami/", "/api/form/"):
+        r = c.get(p)
+        assert r.status_code == 501 and "not converted" in r.json()["detail"]
+    assert c.get("/api/raw/5/").status_code == 404                               # unconvertible re_path is reported, not served
+    r = c.get("/api/private/")                                                   # @login_required -> 501 until plugged in
+    assert r.status_code == 501 and "login_required" in r.json()["detail"]
+    m._dj.MIDDLEWARE["login_required"] = lambda request: None
+    assert c.get("/api/private/").text == "secret"
+
+
+def test_cli(tmp_path, capsys):
+    assert main(["django", EX, "-o", str(tmp_path)]) == 0
+    assert "14 routes translated, 2 TODO" in capsys.readouterr().err
+    assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
