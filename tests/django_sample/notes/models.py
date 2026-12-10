@@ -27,3 +27,8 @@ class Note(models.Model):
 class Board(models.Model):
     name = models.CharField(max_length=50)
     notes = models.ManyToManyField(Note, related_name="boards")
+
+
+class Attachment(models.Model):
+    title = models.CharField(max_length=40)
+    file = models.FileField(upload_to="docs/")

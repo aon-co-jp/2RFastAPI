@@ -894,14 +894,19 @@ class _FileSystemStorage:
     def get_available_name(self, name, max_length=None):
         import secrets
         base, ext = os.path.splitext(name)
-        while self.exists(name):
+        if max_length is not None and len(name) > max_length:           # trim the stem, as Django does
+            base = base[:max(1, max_length - len(ext) - 8)]
+            name = base + ext
+        while self.exists(name) or (max_length is not None and len(name) > max_length):
             name = "%s_%s%s" % (base, secrets.token_hex(4)[:7], ext)
+            if max_length is not None and len(name) > max_length:
+                raise SuspiciousFileOperation("Storage can not find an available filename for '%s'." % name)
         return name
 
     def save(self, name, content, max_length=None):
         name = str(name).replace("\\", "/")
         self.path(name)  # validate before and after get_available_name (lesson of CVE-2024-39330)
-        name = self.get_available_name(name)
+        name = self.get_available_name(name, max_length)
         full = self.path(name)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         if hasattr(content, "chunks"):

@@ -46,7 +46,7 @@ FIELD_TYPES = {
     "PositiveIntegerField": "Integer", "PositiveSmallIntegerField": "Integer", "BigIntegerField": "BigInteger",
     "PositiveBigIntegerField": "BigInteger", "BooleanField": "Boolean", "FloatField": "Float",
     "DecimalField": "Numeric", "DateTimeField": "DateTime", "DateField": "Date", "TimeField": "Time",
-    "JSONField": "JSON", "UUIDField": "Uuid",
+    "JSONField": "JSON", "UUIDField": "Uuid", "FileField": "String",
 }
 STR_FIELDS = {"CharField", "SlugField", "EmailField", "URLField", "TextField"}
 CONVERTERS = {"int": ("int", "int"), "str": ("", "str"), "slug": ("slug", "str"), "uuid": ("uuid", "uuid.UUID"),
@@ -804,11 +804,13 @@ class Converter:
                     self.rep.problem(where, "%s.%s: %s= is ignored" % (n.name, fname, k.arg))
             null = bool(_const(_kw(call, "null")))
             fopts = {}
-            for k in ("max_length", "blank", "null", "auto_now", "auto_now_add", "editable", "choices"):
+            for k in ("max_length", "blank", "null", "auto_now", "auto_now_add", "editable", "choices", "upload_to"):
                 if _kw(call, k) is not None:
                     try:
                         fopts[k] = ast.literal_eval(_kw(call, k))
                     except ValueError:
+                        if k == "upload_to":
+                            self.rep.problem(where, "%s.%s: upload_to=%s is not a literal; files are saved at the top of MEDIA_ROOT" % (n.name, fname, ast.unparse(_kw(call, k))))
                         if k == "choices":
                             self.rep.problem(where, "%s.%s: choices=%s is not a literal; ModelForm does not check it" % (n.name, fname, ast.unparse(_kw(call, k))))
             default_n = _kw(call, "default")
@@ -885,7 +887,9 @@ class Converter:
             typ = "sa." + FIELD_TYPES[kind]
             ml = _const(_kw(call, "max_length"))
             if FIELD_TYPES[kind] == "String":
-                typ += "(%d)" % (ml or {"SlugField": 50, "EmailField": 254, "URLField": 200}.get(kind, 255))
+                typ += "(%d)" % (ml or {"SlugField": 50, "EmailField": 254, "URLField": 200, "FileField": 100}.get(kind, 255))
+                if kind == "FileField" and _kw(call, "default") is None:
+                    extra += ", default=''"  # Django stores '' for "no file"
             elif kind == "DecimalField":
                 typ += "(%s, %s)" % (_const(_kw(call, "max_digits")) or 10, _const(_kw(call, "decimal_places")) or 2)
             nullable = null or add or now

@@ -170,6 +170,34 @@ class DateField(Field):
             raise ValidationError(self.msg("invalid", "Enter a valid date."), code="invalid")
 
 
+class FileField(Field):
+    """Validates request.FILES items (UploadedFile); the value is the uploaded file or None."""
+
+    def __init__(self, max_length=None, allow_empty_file=False, **kw):
+        super().__init__(**kw)
+        self.max_length, self.allow_empty_file = max_length, allow_empty_file
+
+    def to_python(self, value):
+        if value in EMPTY:
+            return None
+        if not hasattr(value, "name") or not hasattr(value, "size"):
+            raise ValidationError(self.msg("invalid", "No file was submitted. Check the encoding type on the form."), code="invalid")
+        if not value.name:
+            raise ValidationError(self.msg("invalid", "No file was submitted. Check the encoding type on the form."), code="invalid")
+        if self.max_length is not None and len(value.name) > self.max_length:
+            raise ValidationError(self.msg("max_length", "Ensure this filename has at most %d characters (it has %d)." % (self.max_length, len(value.name))), code="max_length")
+        if not self.allow_empty_file and not value.size:
+            raise ValidationError(self.msg("empty", "The submitted file is empty."), code="empty")
+        return value
+
+    def clean(self, value, initial=None):
+        if value in EMPTY and initial and not self.required:
+            return initial                      # keep the stored file when nothing new is sent
+        if value in EMPTY and initial:
+            return initial
+        return super().clean(value)
+
+
 class ModelChoiceField(Field):
     def __init__(self, queryset, **kw):
         super().__init__(**kw)
@@ -253,7 +281,11 @@ class Form(metaclass=_FormMeta):
         for name, field in self.fields.items():
             raw = self.initial.get(name, field.initial) if field.disabled else self._value(name)
             try:
-                value = field.clean(raw)
+                if isinstance(field, FileField):
+                    value = field.clean(self.files.get(name) if hasattr(self.files, "get") else None,
+                                        self.initial.get(name, field.initial))
+                else:
+                    value = field.clean(raw)
                 hook = getattr(self, "clean_" + name, None)
                 self.cleaned_data[name] = value
                 if hook is not None:
@@ -348,7 +380,7 @@ _MODEL_FIELD = {"CharField": CharField, "SlugField": CharField, "URLField": Char
                 "BigIntegerField": IntegerField, "PositiveIntegerField": IntegerField,
                 "PositiveSmallIntegerField": IntegerField, "PositiveBigIntegerField": IntegerField,
                 "FloatField": FloatField, "DecimalField": DecimalField, "BooleanField": BooleanField,
-                "DateField": DateField}
+                "DateField": DateField, "FileField": FileField}
 
 
 class _ModelFormMeta(_FormMeta):
@@ -378,8 +410,10 @@ class _ModelFormMeta(_FormMeta):
             elif kind in _MODEL_FIELD:
                 if kind == "BooleanField":
                     required = False
-                if "max_length" in opts and _MODEL_FIELD[kind] in (CharField, EmailField):
+                if "max_length" in opts and _MODEL_FIELD[kind] in (CharField, EmailField, FileField):
                     extra["max_length"] = opts["max_length"]
+                if kind == "FileField":
+                    extra["max_length"] = opts.get("max_length", 100)     # model default, as Django
                 field = _MODEL_FIELD[kind](required=required, **extra)
             else:
                 continue
@@ -399,6 +433,7 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
                 kind = self._model._form_fields.get(fname, ("", {}))[0]
                 init[fname] = getattr(instance, fname + "_id" if kind in ("ForeignKey", "OneToOneField") else fname, None)
         init.update(initial or {})
+        self._pending_files = {}
         super().__init__(data, files, init, **kw)
 
     def _post_clean(self):
@@ -406,6 +441,8 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
             kind = self._model._form_fields.get(k, ("", {}))[0]
             if kind in ("ForeignKey", "OneToOneField"):
                 setattr(self.instance, k + "_id", getattr(v, "pk", v))
+            elif kind == "FileField":
+                self._pending_files[k] = v
             elif k in self._model._form_fields:
                 setattr(self.instance, k, v)
 
@@ -414,5 +451,14 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
             raise ValueError("The %s could not be %s because the data didn't validate." % (
                 self._model.__name__, "created" if self.instance.id is None else "changed"))
         if commit:
+            from _django_compat import default_storage
+            for k, v in self._pending_files.items():
+                if v is None:
+                    setattr(self.instance, k, "")
+                elif hasattr(v, "chunks"):              # a new upload: store it below upload_to
+                    opts = self._model._form_fields[k][1]
+                    folder = opts.get("upload_to", "")
+                    name = (folder.rstrip("/") + "/" if folder else "") + v.name.replace("\\", "/").rsplit("/", 1)[-1]
+                    setattr(self.instance, k, default_storage.save(name, v, max_length=opts.get("max_length", 100)))
             self.instance.save()
         return self.instance

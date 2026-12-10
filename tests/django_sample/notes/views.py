@@ -14,7 +14,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .forms import ContactForm, NoteForm
+from .forms import AttachmentForm, ContactForm, NoteForm, UploadForm
 from .models import Board, Note, Tag
 
 MAX_TITLE = 100
@@ -303,3 +303,22 @@ def note_form(request, pk=None):
         return JsonResponse({"errors": form.errors}, status=400)
     obj = form.save()
     return JsonResponse(model_to_dict(obj, exclude=["watchers"]), status=200 if pk else 201)
+
+
+@csrf_exempt
+@require_POST
+def attach(request):
+    form = AttachmentForm(request.POST, request.FILES)
+    if not form.is_valid():
+        return JsonResponse({"errors": form.errors}, status=400)
+    obj = form.save()
+    return JsonResponse({"id": obj.id, "title": obj.title, "file": obj.file, "url": default_storage.url(obj.file)}, status=201)
+
+
+@csrf_exempt
+@require_POST
+def upload_check(request):
+    form = UploadForm(request.POST, request.FILES)
+    if not form.is_valid():
+        return JsonResponse({"errors": form.errors}, status=400)
+    return JsonResponse({"name": form.cleaned_data["doc"].name, "size": form.cleaned_data["doc"].size})

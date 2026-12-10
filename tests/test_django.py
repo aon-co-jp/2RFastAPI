@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (38, 1)
+    assert (ok, todo) == (40, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "38 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "40 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -264,3 +264,20 @@ def test_send_mail(tmp_path, monkeypatch):
     assert r.json() == {"sent": 1, "outbox": 1, "subject": "Hello", "from": "noreply@example.com"}
     assert c.post("/api/mail/", data={"subject": "a\nBcc: x@evil.test"}).status_code == 400   # header injection
     assert c.post("/api/mail/", data={"subject": "ok"}).json()["outbox"] == 2
+
+
+def test_file_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("DJANGO_MEDIA_ROOT", str(tmp_path / "media"))
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    r = c.post("/api/attach/", data={"title": "spec"}, files={"file": ("a b.txt", b"hello", "text/plain")})
+    assert r.status_code == 201 and r.json() == {"id": 1, "title": "spec", "file": "docs/a b.txt", "url": "/media/docs/a%20b.txt"}
+    assert (tmp_path / "media" / "docs" / "a b.txt").read_bytes() == b"hello"
+    assert c.post("/api/attach/", data={"title": "x"}).json() == {"errors": {"file": ["This field is required."]}}
+    r = c.post("/api/attach/", data={"title": "x"}, files={"file": ("e.txt", b"", "text/plain")})
+    assert r.json() == {"errors": {"file": ["The submitted file is empty."]}}
+    r = c.post("/api/attach/", data={"title": "y"}, files={"file": ("n" * 120 + ".txt", b"z", "text/plain")})
+    assert r.status_code == 400 and r.json()["errors"]["file"] == ["Ensure this filename has at most 100 characters (it has 124)."]
+    r = c.post("/api/upload-check/", files={"doc": ("short.txt", b"abc", "text/plain")})
+    assert r.json() == {"name": "short.txt", "size": 3}
+    r = c.post("/api/upload-check/", files={"doc": ("much-too-long.txt", b"abc", "text/plain")})
+    assert r.json() == {"errors": {"doc": ["Ensure this filename has at most 12 characters (it has 17)."]}}
