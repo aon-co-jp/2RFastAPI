@@ -205,3 +205,13 @@ def upload(request):
 def store(request):
     path = default_storage.save("uploads/" + request.FILES["file"].name, request.FILES["file"])
     return JsonResponse({"path": path})
+
+
+def tag_notes(request, name):
+    tag = get_object_or_404(Tag, name=name)
+    return JsonResponse({"tag": tag.name, "notes": [n.title for n in tag.note_set.all()], "count": tag.note_set.count()})
+
+
+def note_boards(request, pk):
+    note = get_object_or_404(Note, pk=pk)
+    return JsonResponse({"boards": list(note.boards.values_list("name", flat=True))})

@@ -414,6 +414,9 @@ class Model:
             return None if key is None else MODELS[fks[name]].objects.get(pk=key)
         if name in type(self)._m2m:
             return ManyRelated(self, *type(self)._m2m[name])
+        rev = REVERSE.get(type(self).__name__, {}).get(name)
+        if rev is not None:
+            return rev(self)
         raise AttributeError(name)
 
     @property
@@ -725,6 +728,52 @@ class ManyRelated:
     def set(self, objs):
         self.clear()
         self.add(*objs)
+
+
+REVERSE = {}  # model name -> {accessor: function(instance)}
+
+
+class ReverseFK:
+    """tag.note_set / related_name: filter/all/count/create/add like Django's reverse ForeignKey manager."""
+
+    def __init__(self, inst, src, field):
+        self.inst, self.model, self.field = inst, MODELS[src], field
+
+    def all(self):
+        return QuerySet(self.model).filter(**{self.field: self.inst.id})
+
+    def __getattr__(self, name):
+        return getattr(self.all(), name)
+
+    def __iter__(self):
+        return iter(self.all())
+
+    def create(self, **kw):
+        kw[self.field] = self.inst.id
+        return self.model.objects.create(**kw)
+
+    def add(self, *objs):
+        for o in objs:
+            setattr(o, self.field + "_id", self.inst.id)
+            o.save()
+
+
+def reverse_fk(target, accessor, src, field, one=False):
+    def get(inst):
+        if one:
+            row = QuerySet(MODELS[src]).filter(**{field: inst.id}).first()
+            if row is None:
+                raise MODELS[src].DoesNotExist("%s has no %s." % (target, accessor))
+            return row
+        return ReverseFK(inst, src, field)
+    REVERSE.setdefault(target, {})[accessor] = get
+
+
+def reverse_m2m(target, accessor, src, field):
+    def get(inst):
+        tname, pivot, own, other = MODELS[src]._m2m[field]
+        return ManyRelated(inst, src, pivot, other, own)
+    REVERSE.setdefault(target, {})[accessor] = get
 
 
 class Manager:

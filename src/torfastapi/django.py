@@ -751,7 +751,7 @@ class Converter:
         app = mo.mod.dotted.split(".")[-2] if "." in mo.mod.dotted else mo.mod.dotted
         table = "%s_%s" % (app, n.name.lower())
         cols = ['sa.Column("id", sa.Integer, primary_key=True)']
-        fields, fks, ordering, methods, m2m = [], {}, [], [], []
+        fields, fks, ordering, methods, m2m, reverse = [], {}, [], [], [], []
         for s in n.body:
             if isinstance(s, ast.ClassDef) and s.name == "Meta":
                 for m in s.body:
@@ -824,8 +824,9 @@ class Converter:
                            "sa.Column(%r, sa.Integer, sa.ForeignKey(\"%s.id\"), nullable=False), "
                            "sa.Column(%r, sa.Integer, sa.ForeignKey(\"%s.id\"), nullable=False), sa.UniqueConstraint(%r, %r)), %r, %r)"
                            % (fname, tname, "%s_%s" % (table, fname), own, table, other, ttable, own, other, own, other))
-                if _kw(call, "related_name") is not None:
-                    self.rep.note("%s.%s: the reverse accessor related_name=%s is not generated; query from %s instead" % (n.name, fname, ast.unparse(_kw(call, "related_name")), n.name))
+                rel = self._related_name(call, n.name, where, fname)
+                if rel:
+                    reverse.append("_dj.reverse_m2m(%r, %r, %r, %r)" % (tname, rel, n.name, fname))
                 continue
             if kind in ("ForeignKey", "OneToOneField"):
                 target = call.args[0] if call.args else _kw(call, "to")
@@ -851,6 +852,9 @@ class Converter:
                 cols.append('sa.Column("%s_id", sa.Integer, sa.ForeignKey("%s.id"), nullable=%s%s)' % (fname, ttable, null, extra))
                 fields.append((fname, fname + "_id", default, False, False))
                 fks[fname] = tname
+                rel = self._related_name(call, n.name, where, fname)
+                if rel:
+                    reverse.append("_dj.reverse_fk(%r, %r, %r, %r, %s)" % (tname, rel, n.name, fname, kind == "OneToOneField"))
                 continue
             if kind not in FIELD_TYPES:
                 self.rep.problem(where, "%s.%s: models.%s is not converted (field left out)" % (n.name, fname, kind))
@@ -873,7 +877,18 @@ class Converter:
                  "    objects = _dj.Manager()"]
         for m in methods:
             lines.append(_indent(m))
-        return "\n".join(lines) + "\n\n"
+        return "\n".join(lines + [""] + reverse) + "\n\n"
+
+    def _related_name(self, call, model, where, fname):
+        """Accessor on the target model: related_name=, else <model>_set (<model> for OneToOne); '+' means none."""
+        rn = _kw(call, "related_name")
+        if rn is None:
+            return model.lower() if call.func.attr == "OneToOneField" else model.lower() + "_set"
+        v = _const(rn)
+        if not isinstance(v, str) or "%" in v:
+            self.rep.problem(where, "%s.%s: related_name=%s is not converted" % (model, fname, ast.unparse(rn)))
+            return None
+        return None if v.endswith("+") else v
 
     def _table_of(self, mo: ModuleOut, name: str, app: str) -> str:
         for n in mo.mod.tree.body:

@@ -24,6 +24,8 @@ urlpatterns = [
     path("visits/", views.visits),
     path("upload/", views.upload),
     path("store/", views.store),
+    path("tags/<str:name>/notes/", views.tag_notes),
+    path("notes/<int:pk>/boards/", views.note_boards),
     path("echo/", views.echo),
     path("whoami/", views.whoami),
     path("private/", views.private),

@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (25, 1)
+    assert (ok, todo) == (27, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("default_storage", "csrf_token %} renders nothing", "ManyToManyField('self')", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "25 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "27 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -157,3 +157,16 @@ def test_upload(tmp_path, monkeypatch):
     assert c.post("/api/upload/", data={"x": "1"}).status_code == 400
     big = c.post("/api/upload/", files={"file": ("b.bin", b"z" * 5000, "application/octet-stream")})
     assert big.status_code == 200 and big.json()["size"] == 5000      # files are not limited by DATA_UPLOAD_MAX_MEMORY_SIZE
+
+
+def test_reverse_accessors(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    c.post("/api/notes/new/", json={"title": "a", "tag": "home", "priority": 1})
+    c.post("/api/notes/new/", json={"title": "b", "tag": "home", "priority": 2})
+    c.post("/api/notes/new/", json={"title": "c", "tag": "work"})
+    assert c.get("/api/tags/home/notes/").json() == {"tag": "home", "notes": ["b", "a"], "count": 2}   # note_set
+    assert c.get("/api/tags/zzz/notes/").status_code == 404
+    c.post("/api/boards/", json={"name": "x", "notes": [1]})
+    c.post("/api/boards/", json={"name": "y", "notes": [1, 2]})
+    assert c.get("/api/notes/1/boards/").json() == {"boards": ["x", "y"]}       # related_name="boards"
+    assert c.get("/api/notes/3/boards/").json() == {"boards": []}
