@@ -21,7 +21,7 @@ COMPAT = {
     "HttpResponseGone", "HttpResponseServerError", "HttpResponseNotAllowed", "HttpResponseNotModified",
     "HttpResponseRedirect", "HttpResponsePermanentRedirect", "Http404", "PermissionDenied", "SuspiciousOperation",
     "BadRequest", "ObjectDoesNotExist", "MultipleObjectsReturned", "reverse", "redirect", "render",
-    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "default_storage", "SuspiciousFileOperation",
+    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "default_storage", "SuspiciousFileOperation", "cache", "caches",
 }
 DEC_METHODS = {"require_POST": ["POST"], "require_GET": ["GET"], "require_safe": ["GET", "HEAD"]}
 DEC_GUARD = {"login_required", "permission_required", "user_passes_test", "staff_member_required"}
@@ -1136,6 +1136,8 @@ class Converter:
                           % (mroot if isinstance(mroot, str) and os.path.isabs(mroot) else "`media/` next to main.py"))
         else:
             main_storage = []
+        if any("django.core.cache" in m.src for m in self.proj.mods.values()):
+            self.rep.note("django.core.cache is an in-process memory cache (like LocMemCache), per worker process and lost on restart. A shared backend (Redis, Memcached, database) configured in CACHES is not converted; with several workers each has its own cache.")
         surl = st.get("STATIC_URL", "static/")
         surl = "/" + str(surl).strip("/") + "/"
         for name, (src, _) in self.templates.items():

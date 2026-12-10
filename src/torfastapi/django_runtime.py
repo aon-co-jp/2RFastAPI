@@ -942,3 +942,127 @@ class _FileSystemStorage:
 
 
 default_storage = _FileSystemStorage()
+
+
+# ---- django.core.cache (in-process, like LocMemCache) ---------------------------------------------
+
+class _LocMemCache:
+    default_timeout = 300
+    _missing = object()
+
+    def __init__(self, max_entries=300):
+        import collections
+        import threading
+        self._data = collections.OrderedDict()   # key -> (expires_at or None, value)
+        self._lock = threading.Lock()
+        self.max_entries = max_entries
+
+    def _exp(self, timeout):
+        import time
+        if timeout is self._missing:
+            timeout = self.default_timeout
+        if timeout is None:
+            return None
+        return time.monotonic() + timeout
+
+    def _alive(self, key):
+        import time
+        item = self._data.get(key)
+        if item is None:
+            return False
+        if item[0] is not None and item[0] <= time.monotonic():
+            del self._data[key]
+            return False
+        return True
+
+    def _store(self, key, value, exp):
+        if len(self._data) >= self.max_entries and key not in self._data:
+            self._data.popitem(last=False)          # cull the oldest entry
+        self._data[key] = (exp, value)
+        self._data.move_to_end(key)
+
+    def get(self, key, default=None):
+        with self._lock:
+            if not self._alive(key):
+                return default
+            self._data.move_to_end(key)
+            return self._data[key][1]
+
+    def set(self, key, value, timeout=_missing):
+        with self._lock:
+            if timeout is not None and timeout is not self._missing and timeout <= 0:
+                self._data.pop(key, None)            # Django: timeout 0 or less = expire now
+                return
+            self._store(key, value, self._exp(timeout))
+
+    def add(self, key, value, timeout=_missing):
+        with self._lock:
+            if self._alive(key):
+                return False
+            self._store(key, value, self._exp(timeout))
+            return True
+
+    def get_or_set(self, key, default, timeout=_missing):
+        with self._lock:
+            if self._alive(key):
+                return self._data[key][1]
+        value = default() if callable(default) else default
+        self.add(key, value, timeout)
+        return self.get(key, value)
+
+    def delete(self, key):
+        with self._lock:
+            return self._data.pop(key, None) is not None
+
+    def has_key(self, key):
+        with self._lock:
+            return self._alive(key)
+
+    __contains__ = has_key
+
+    def incr(self, key, delta=1):
+        with self._lock:
+            if not self._alive(key):
+                raise ValueError("Key '%s' not found" % key)
+            exp, value = self._data[key]
+            self._data[key] = (exp, value + delta)   # keeps the expiry, as LocMemCache does
+            return value + delta
+
+    def decr(self, key, delta=1):
+        return self.incr(key, -delta)
+
+    def touch(self, key, timeout=_missing):
+        with self._lock:
+            if not self._alive(key):
+                return False
+            self._data[key] = (self._exp(timeout), self._data[key][1])
+            return True
+
+    def get_many(self, keys):
+        return {k: v for k in keys for v in [self.get(k, self._missing)] if v is not self._missing}
+
+    def set_many(self, mapping, timeout=_missing):
+        for k, v in mapping.items():
+            self.set(k, v, timeout)
+        return []
+
+    def delete_many(self, keys):
+        for k in keys:
+            self.delete(k)
+
+    def clear(self):
+        with self._lock:
+            self._data.clear()
+
+    def close(self, **kw):
+        pass
+
+
+class _Caches(dict):
+    def __missing__(self, alias):
+        self[alias] = _LocMemCache()
+        return self[alias]
+
+
+caches = _Caches()
+cache = caches["default"]

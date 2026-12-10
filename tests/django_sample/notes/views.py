@@ -1,6 +1,7 @@
 import json
 
 from django.core.cache import cache
+from django.core.mail import send_mail
 from django.core.files.storage import default_storage
 
 from django.contrib.auth.decorators import login_required
@@ -220,7 +221,16 @@ def contact_page(request):
 
 
 def cached(request):
-    return JsonResponse({"hits": cache.get_or_set("hits", 0)})
+    cache.add("hits", 0, timeout=None)
+    hits = cache.incr("hits")
+    if request.GET.get("ttl"):
+        cache.set("short", "x", timeout=float(request.GET["ttl"]))
+    return JsonResponse({"hits": hits, "short": cache.get("short"), "missing": cache.get_or_set("lazy", lambda: "made")})
+
+
+def mail(request):
+    send_mail("hi", "body", "a@example.com", ["b@example.com"])
+    return JsonResponse({"sent": True})
 
 
 def tag_notes(request, name):

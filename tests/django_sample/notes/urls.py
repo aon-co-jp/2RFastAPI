@@ -32,6 +32,7 @@ urlpatterns = [
     path("contact/", views.contact),
     path("contact/page/", views.contact_page),
     path("cached/", views.cached),
+    path("mail/", views.mail),
     path("form/note/", views.note_form),
     path("form/note/<int:pk>/", views.note_form),
     path("boards/<str:name>/notes/", views.notes_on_board),

@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (36, 1)
+    assert (ok, todo) == (37, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("django.core.cache", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
+    for s in ("send_mail", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -102,7 +102,7 @@ def test_post_form_reverse_reroute(tmp_path, monkeypatch):
 
 def test_not_converted_answer_501(tmp_path, monkeypatch):
     _, _, c, m = _app(tmp_path, monkeypatch)
-    for p in ("/api/cached/",):
+    for p in ("/api/mail/",):
         r = c.get(p)
         assert r.status_code == 501 and "not converted" in r.json()["detail"]
     assert c.get("/api/raw/5/").text == "5"                                      # re_path unnamed group -> positional
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "36 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "37 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -246,3 +246,13 @@ def test_storage_and_form_html(tmp_path, monkeypatch):
     assert 'class="ok"' not in page
     ok = c.post("/api/contact/page/", data={"name": "a", "email": "a@b.cd", "topic": "idea", "agree": "on"}).text
     assert 'class="ok"' in ok
+
+
+def test_cache(tmp_path, monkeypatch):
+    import time
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    assert c.get("/api/cached/").json() == {"hits": 1, "short": None, "missing": "made"}
+    assert c.get("/api/cached/?ttl=0.3").json() == {"hits": 2, "short": "x", "missing": "made"}
+    time.sleep(0.4)
+    assert c.get("/api/cached/").json()["short"] is None                    # expired
+    assert c.get("/api/cached/?ttl=0").json()["short"] is None              # timeout 0 = not stored
