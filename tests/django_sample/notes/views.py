@@ -212,6 +212,17 @@ def tag_notes(request, name):
     return JsonResponse({"tag": tag.name, "notes": [n.title for n in tag.note_set.all()], "count": tag.note_set.count()})
 
 
+def tags_used(request):
+    q = request.GET.get("q", "")
+    names = Tag.objects.filter(note__title__icontains=q).order_by("name").values_list("name", flat=True)
+    return JsonResponse({"tags": list(names)})
+
+
+def notes_on_board(request, name):
+    titles = Note.objects.filter(boards__name=name).values_list("title", flat=True)
+    return JsonResponse({"notes": list(titles)})
+
+
 def note_boards(request, pk):
     note = get_object_or_404(Note, pk=pk)
     return JsonResponse({"boards": list(note.boards.values_list("name", flat=True))})

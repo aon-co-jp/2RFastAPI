@@ -797,7 +797,7 @@ class Converter:
             for k in call.keywords:
                 if k.arg in ("primary_key",) and _const(k.value):
                     self.rep.problem(where, "%s.%s: primary_key on a non-id field is not converted" % (n.name, fname))
-                if k.arg in ("db_column", "db_index", "validators", "through", "related_query_name"):
+                if k.arg in ("db_column", "db_index", "validators", "through"):
                     self.rep.problem(where, "%s.%s: %s= is ignored" % (n.name, fname, k.arg))
             null = bool(_const(_kw(call, "null")))
             default_n = _kw(call, "default")
@@ -826,7 +826,7 @@ class Converter:
                            % (fname, tname, "%s_%s" % (table, fname), own, table, other, ttable, own, other, own, other))
                 rel = self._related_name(call, n.name, where, fname)
                 if rel:
-                    reverse.append("_dj.reverse_m2m(%r, %r, %r, %r)" % (tname, rel, n.name, fname))
+                    reverse.append("_dj.reverse_m2m(%r, %r, %r, %r, %r)" % (tname, rel, n.name, fname, self._query_name(call, n.name)))
                 continue
             if kind in ("ForeignKey", "OneToOneField"):
                 target = call.args[0] if call.args else _kw(call, "to")
@@ -854,7 +854,7 @@ class Converter:
                 fks[fname] = tname
                 rel = self._related_name(call, n.name, where, fname)
                 if rel:
-                    reverse.append("_dj.reverse_fk(%r, %r, %r, %r, %s)" % (tname, rel, n.name, fname, kind == "OneToOneField"))
+                    reverse.append("_dj.reverse_fk(%r, %r, %r, %r, %s, %r)" % (tname, rel, n.name, fname, kind == "OneToOneField", self._query_name(call, n.name)))
                 continue
             if kind not in FIELD_TYPES:
                 self.rep.problem(where, "%s.%s: models.%s is not converted (field left out)" % (n.name, fname, kind))
@@ -878,6 +878,14 @@ class Converter:
         for m in methods:
             lines.append(_indent(m))
         return "\n".join(lines + [""] + reverse) + "\n\n"
+
+    def _query_name(self, call, model):
+        """Name used in lookups across the reverse relation: related_query_name=, related_name=, else <model>."""
+        for k in ("related_query_name", "related_name"):
+            v = _const(_kw(call, k))
+            if isinstance(v, str) and "%" not in v and not v.endswith("+"):
+                return v
+        return model.lower()
 
     def _related_name(self, call, model, where, fname):
         """Accessor on the target model: related_name=, else <model>_set (<model> for OneToOne); '+' means none."""

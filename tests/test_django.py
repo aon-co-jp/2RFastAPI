@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (27, 1)
+    assert (ok, todo) == (29, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("default_storage", "csrf_token %} renders nothing", "ManyToManyField('self')", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "27 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "29 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -170,3 +170,15 @@ def test_reverse_accessors(tmp_path, monkeypatch):
     c.post("/api/boards/", json={"name": "y", "notes": [1, 2]})
     assert c.get("/api/notes/1/boards/").json() == {"boards": ["x", "y"]}       # related_name="boards"
     assert c.get("/api/notes/3/boards/").json() == {"boards": []}
+
+
+def test_reverse_lookups(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    c.post("/api/notes/new/", json={"title": "milk", "tag": "home"})
+    c.post("/api/notes/new/", json={"title": "report", "tag": "work"})
+    c.post("/api/notes/new/", json={"title": "more milk", "tag": "shop"})
+    assert c.get("/api/tags-used/?q=MILK").json() == {"tags": ["home", "shop"]}   # Tag.objects.filter(note__title__icontains=)
+    assert c.get("/api/tags-used/?q=zzz").json() == {"tags": []}
+    c.post("/api/boards/", json={"name": "x", "notes": [1, 2]})
+    assert c.get("/api/boards/x/notes/").json() == {"notes": ["milk", "report"]}  # Note.objects.filter(boards__name=)
+    assert c.get("/api/boards/y/notes/").json() == {"notes": []}

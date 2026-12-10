@@ -548,6 +548,16 @@ class QuerySet:
                 parts = parts + ["id"]
             else:
                 return _LOOKUPS[op](qs._col(parts[0]), v)
+        rq = REVERSE_Q.get(model.__name__, {}).get(parts[0])
+        if rq is not None and parts[0] not in model._fks and parts[0] not in model._table.c:
+            kind, src, field = rq
+            srcm = MODELS[src]
+            rest = parts[1:] or ["id"]
+            inner = sa.select(srcm._table.c.id).where(self._cond(srcm, rest, op, v, key))
+            if kind == "fk":
+                return model._table.c.id.in_(sa.select(srcm._table.c[field + "_id"]).where(srcm._table.c.id.in_(inner)))
+            tname, pivot, own, other = srcm._m2m[field]
+            return model._table.c.id.in_(sa.select(pivot.c[other]).where(pivot.c[own].in_(inner)))
         if parts[0] in model._m2m:
             tname, pivot, own, other = model._m2m[parts[0]]
             target = MODELS[tname]
@@ -758,7 +768,12 @@ class ReverseFK:
             o.save()
 
 
-def reverse_fk(target, accessor, src, field, one=False):
+REVERSE_Q = {}  # model name -> {query name: (kind, source model, field)}
+
+
+def reverse_fk(target, accessor, src, field, one=False, qname=None):
+    REVERSE_Q.setdefault(target, {})[qname or src.lower()] = ("fk", src, field)
+
     def get(inst):
         if one:
             row = QuerySet(MODELS[src]).filter(**{field: inst.id}).first()
@@ -769,7 +784,9 @@ def reverse_fk(target, accessor, src, field, one=False):
     REVERSE.setdefault(target, {})[accessor] = get
 
 
-def reverse_m2m(target, accessor, src, field):
+def reverse_m2m(target, accessor, src, field, qname=None):
+    REVERSE_Q.setdefault(target, {})[qname or src.lower()] = ("m2m", src, field)
+
     def get(inst):
         tname, pivot, own, other = MODELS[src]._m2m[field]
         return ManyRelated(inst, src, pivot, other, own)
