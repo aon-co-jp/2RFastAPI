@@ -21,7 +21,7 @@ COMPAT = {
     "HttpResponseGone", "HttpResponseServerError", "HttpResponseNotAllowed", "HttpResponseNotModified",
     "HttpResponseRedirect", "HttpResponsePermanentRedirect", "Http404", "PermissionDenied", "SuspiciousOperation",
     "BadRequest", "ObjectDoesNotExist", "MultipleObjectsReturned", "reverse", "redirect", "render",
-    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError",
+    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "default_storage", "SuspiciousFileOperation",
 }
 DEC_METHODS = {"require_POST": ["POST"], "require_GET": ["GET"], "require_safe": ["GET", "HEAD"]}
 DEC_GUARD = {"login_required", "permission_required", "user_passes_test", "staff_member_required"}
@@ -676,6 +676,7 @@ _TPL_REWRITES = [
     (re.compile(r"{%\s*url\s+((?:\"[^\"]*\"|'[^']*')(?:\s+(?!as\b)(?:[\w.]+=)?(?:\"[^\"]*\"|'[^']*'|[\w.]+))*)\s+as\s+(\w+)\s*%}"),
      lambda m: "{%% set %s = %s %%}" % (m.group(2), _url_tag(m.group(1))[3:-3])),
     (re.compile(r"{%\s*empty\s*%}"), "{% else %}"),
+    (re.compile(r"({{\s*[\w.]+\.(?:as_p|as_div|as_ul|as_table|non_field_errors))(\s*(?:\|[^}]*)?}})"), r"\1()\2"),
     (re.compile(r"{%\s*csrf_token\s*%}"), ""),
     (re.compile(r"{%\s*url\s+((?:\"[^\"]*\"|'[^']*')(?:\s+(?!as\b)(?:[\w.]+=)?(?:\"[^\"]*\"|'[^']*'|[\w.]+))*)\s*%}"), lambda m: _url_tag(m.group(1))),
     (re.compile(r"{%\s*load\s+[\w ]+%}"), ""),
@@ -1070,6 +1071,7 @@ class Converter:
     def convert(self, out_dir: str) -> Tuple[int, int]:
         st = self.proj.settings
         self.uses_session = False
+        self.uses_storage = any("default_storage" in m.src for m in self.proj.mods.values())
         self.csrf = any("CsrfViewMiddleware" in str(m) for m in (st.get("MIDDLEWARE") or []))
         self.extra: List[str] = []
         root_urls = st.get("ROOT_URLCONF")
@@ -1124,6 +1126,16 @@ class Converter:
                 dns[:] = []
         for sd in static_dirs:
             shutil.copytree(sd, os.path.join(out_dir, "static"), dirs_exist_ok=True)
+        if self.uses_storage:
+            mroot = st.get("MEDIA_ROOT")
+            murl = "/" + str(st.get("MEDIA_URL", "media/")).strip("/") + "/"
+            main_storage = ["", "_dj.MEDIA_URL = %r" % murl]
+            if isinstance(mroot, str) and os.path.isabs(mroot):
+                main_storage.append("_dj.MEDIA_ROOT = %r" % mroot)
+            self.rep.note("default_storage saves files below MEDIA_ROOT (%s; environment variable DJANGO_MEDIA_ROOT overrides it). Files are not served at MEDIA_URL; serve them with a web server, as Django does in production."
+                          % (mroot if isinstance(mroot, str) and os.path.isabs(mroot) else "`media/` next to main.py"))
+        else:
+            main_storage = []
         surl = st.get("STATIC_URL", "static/")
         surl = "/" + str(surl).strip("/") + "/"
         for name, (src, _) in self.templates.items():
@@ -1163,6 +1175,7 @@ class Converter:
             age = st.get("SESSION_COOKIE_AGE", 1209600)
             main += ["", "_dj.session_middleware(app, max_age=%r)  # signing key: environment variable DJANGO_SECRET_KEY" % age]
             self.rep.note("request.session uses Starlette's signed cookie `sessionid` (about 4 KB max). Set the environment variable DJANGO_SECRET_KEY; without it a random key is used and sessions end at restart. Django's database sessions are not read.")
+        main += main_storage
         main += ["", "_dj.ROUTE_PARAMS = %r" % route_params, "", "rfastapi.accelerate(app)  # after every route is registered", ""]
         _write(os.path.join(out_dir, "main.py"), "\n".join(main))
         _write(os.path.join(out_dir, "requirements.txt"),

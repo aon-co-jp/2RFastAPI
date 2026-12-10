@@ -861,3 +861,82 @@ def create_tables():
 import _django_forms as forms  # noqa: E402  (django.forms subset)
 
 ValidationError = forms.ValidationError
+
+
+# ---- django.core.files.storage.default_storage (local files below MEDIA_ROOT) --------------------
+
+MEDIA_ROOT = os.environ.get("DJANGO_MEDIA_ROOT") or os.path.join(HERE, "media")
+MEDIA_URL = "/media/"
+
+
+class SuspiciousFileOperation(HTTPException):
+    def __init__(self, detail="Suspicious file operation"):
+        super().__init__(status_code=400, detail=str(detail))
+
+
+class _FileSystemStorage:
+    def _root(self):
+        return os.path.realpath(os.environ.get("DJANGO_MEDIA_ROOT") or MEDIA_ROOT)
+
+    def path(self, name):
+        name = str(name).replace("\\", "/")
+        parts = [p for p in name.split("/") if p not in ("", ".")]
+        if not parts or ".." in parts or os.path.isabs(name) or ":" in parts[0]:
+            raise SuspiciousFileOperation("Detected path traversal attempt in '%s'" % name)
+        full = os.path.realpath(os.path.join(self._root(), *parts))
+        if not full.startswith(self._root() + os.sep):
+            raise SuspiciousFileOperation("The joined path is located outside of the base path component")
+        return full
+
+    def exists(self, name):
+        return os.path.exists(self.path(name))
+
+    def get_available_name(self, name, max_length=None):
+        import secrets
+        base, ext = os.path.splitext(name)
+        while self.exists(name):
+            name = "%s_%s%s" % (base, secrets.token_hex(4)[:7], ext)
+        return name
+
+    def save(self, name, content, max_length=None):
+        name = self.get_available_name(str(name).replace("\\", "/"))
+        full = self.path(name)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        if hasattr(content, "chunks"):
+            data = b"".join(content.chunks())
+        elif hasattr(content, "read"):
+            data = content.read()
+        else:
+            data = content
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        with open(full, "xb") as fh:
+            fh.write(data)
+        return name
+
+    def open(self, name, mode="rb"):
+        return open(self.path(name), mode)
+
+    def delete(self, name):
+        try:
+            os.remove(self.path(name))
+        except FileNotFoundError:
+            pass
+
+    def size(self, name):
+        return os.path.getsize(self.path(name))
+
+    def url(self, name):
+        from urllib.parse import quote
+        return MEDIA_URL + quote(str(name).replace("\\", "/").lstrip("/"))
+
+    def listdir(self, path):
+        full = self.path(path) if path not in ("", ".", "/") else self._root()
+        if not os.path.isdir(full):
+            return [], []
+        items = sorted(os.listdir(full))
+        return ([i for i in items if os.path.isdir(os.path.join(full, i))],
+                [i for i in items if os.path.isfile(os.path.join(full, i))])
+
+
+default_storage = _FileSystemStorage()

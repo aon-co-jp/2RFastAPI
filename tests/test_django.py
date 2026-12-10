@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (34, 1)
+    assert (ok, todo) == (36, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("default_storage", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
+    for s in ("django.core.cache", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -102,7 +102,7 @@ def test_post_form_reverse_reroute(tmp_path, monkeypatch):
 
 def test_not_converted_answer_501(tmp_path, monkeypatch):
     _, _, c, m = _app(tmp_path, monkeypatch)
-    for p in ("/api/store/",):
+    for p in ("/api/cached/",):
         r = c.get(p)
         assert r.status_code == 501 and "not converted" in r.json()["detail"]
     assert c.get("/api/raw/5/").text == "5"                                      # re_path unnamed group -> positional
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "34 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "36 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -224,3 +224,25 @@ def test_forms(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.json() == {"id": 2, "title": "edited", "body": "b", "done": True, "priority": 1, "tag": 1}
     assert c.post("/api/form/note/2/", json={"title": "x", "priority": 1}).json() == {"errors": {"tag": ["This field is required."]}}
     assert c.post("/api/form/note/9/", json={}).status_code == 404
+
+
+def test_storage_and_form_html(tmp_path, monkeypatch):
+    monkeypatch.setenv("DJANGO_MEDIA_ROOT", str(tmp_path / "media"))
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    r = c.post("/api/store/", files={"file": ("a.txt", b"hello world", "text/plain")})
+    assert r.json() == {"path": "uploads/a.txt", "size": 11, "url": "/media/uploads/a.txt", "head": "hello"}
+    assert (tmp_path / "media" / "uploads" / "a.txt").read_bytes() == b"hello world"
+    r2 = c.post("/api/store/", files={"file": ("a.txt", b"second", "text/plain")}).json()   # name taken -> new name
+    assert r2["path"].startswith("uploads/a_") and r2["path"].endswith(".txt") and r2["size"] == 6
+    bad = c.post("/api/store/", files={"file": ("x.txt", b"x", "text/plain")}, data={"as": "../../evil.txt"})
+    assert bad.status_code == 400 and not (tmp_path / "evil.txt").exists()                  # path traversal refused
+    assert c.post("/api/store/", data={"x": "1"}).status_code == 400
+    page = c.get("/api/contact/page/").text
+    assert '<p><label for="id_name">Name:</label> <input type="text" name="name" maxlength="20" required id="id_name"></p>' in page
+    assert '<option value="idea" selected>Idea</option>' in page
+    page = c.post("/api/contact/page/", data={"name": "<b>", "email": "bad"}).text
+    assert '<ul class="errorlist"><li>Enter a valid email address.</li></ul>' in page
+    assert 'value="&lt;b&gt;"' in page and 'value="<b>"' not in page                       # escaped
+    assert 'class="ok"' not in page
+    ok = c.post("/api/contact/page/", data={"name": "a", "email": "a@b.cd", "topic": "idea", "agree": "on"}).text
+    assert 'class="ok"' in ok

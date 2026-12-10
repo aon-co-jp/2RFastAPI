@@ -30,6 +30,8 @@ urlpatterns = [
     path("notes/<int:pk>/link/<int:other>/", views.link),
     path("match/", views.match),
     path("contact/", views.contact),
+    path("contact/page/", views.contact_page),
+    path("cached/", views.cached),
     path("form/note/", views.note_form),
     path("form/note/<int:pk>/", views.note_form),
     path("boards/<str:name>/notes/", views.notes_on_board),

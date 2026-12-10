@@ -1,5 +1,6 @@
 import json
 
+from django.core.cache import cache
 from django.core.files.storage import default_storage
 
 from django.contrib.auth.decorators import login_required
@@ -204,8 +205,22 @@ def upload(request):
 
 @csrf_exempt
 def store(request):
-    path = default_storage.save("uploads/" + request.FILES["file"].name, request.FILES["file"])
-    return JsonResponse({"path": path})
+    f = request.FILES.get("file")
+    if f is None:
+        return JsonResponse({"error": "file required"}, status=400)
+    path = default_storage.save("uploads/" + request.POST.get("as", f.name), f)
+    with default_storage.open(path) as fh:
+        head = fh.read(5).decode("latin-1")
+    return JsonResponse({"path": path, "size": default_storage.size(path), "url": default_storage.url(path), "head": head})
+
+
+def contact_page(request):
+    form = ContactForm(request.POST) if request.method == "POST" else ContactForm(initial={"topic": "idea"})
+    return render(request, "notes/contact.html", {"form": form, "ok": request.method == "POST" and form.is_valid()})
+
+
+def cached(request):
+    return JsonResponse({"hits": cache.get_or_set("hits", 0)})
 
 
 def tag_notes(request, name):

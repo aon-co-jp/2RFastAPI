@@ -278,6 +278,64 @@ class Form(metaclass=_FormMeta):
     def is_valid(self):
         return self.is_bound and not self.errors
 
+    # ---- HTML (Django's default templates, simplified: <label>, <input>/<select>, error lists) ----
+    def _widget(self, name, field):
+        from markupsafe import escape
+        value = self.data.get(name) if self.is_bound and hasattr(self.data, "get") else self.initial.get(name, field.initial)
+        attrs = ' name="%s"' % name
+        if isinstance(field, CharField) and field.max_length is not None:
+            attrs += ' maxlength="%d"' % field.max_length
+        if field.required:
+            attrs += " required"
+        attrs += ' id="id_%s"' % name
+        if isinstance(field, ChoiceField):
+            opts = "".join('<option value="%s"%s>%s</option>' % (escape(k), " selected" if str(k) == str(value) else "", escape(v))
+                           for k, v in field.choices)
+            return "<select%s>%s</select>" % (attrs, opts)
+        if isinstance(field, BooleanField):
+            return '<input type="checkbox"%s%s>' % (attrs, " checked" if value and value not in ("false", "0", "off") else "")
+        kind = {EmailField: "email", IntegerField: "number", FloatField: "number", DecimalField: "number",
+                DateField: "text"}.get(type(field), "text")
+        val = "" if value in EMPTY else ' value="%s"' % escape(value)
+        return '<input type="%s"%s%s>' % (kind, attrs, val)
+
+    def _label(self, name, field):
+        from markupsafe import escape
+        text = field.label if field.label is not None else name.replace("_", " ").capitalize()
+        return '<label for="id_%s">%s:</label>' % (name, escape(text))
+
+    def _errlist(self, msgs, extra=""):
+        from markupsafe import escape
+        if not msgs:
+            return ""
+        return '<ul class="errorlist%s">%s</ul>' % (extra, "".join("<li>%s</li>" % escape(m) for m in msgs))
+
+    def _render(self, row):
+        from markupsafe import Markup
+        errs = self.errors if self.is_bound else {}
+        out = [self._errlist(errs.get("__all__"), " nonfield")] if errs.get("__all__") else []
+        for name, field in self.fields.items():
+            out.append(row(self._errlist(errs.get(name)), self._label(name, field), self._widget(name, field)))
+        return Markup("\n".join(out))
+
+    def as_p(self):
+        return self._render(lambda e, l, w: "%s<p>%s %s</p>" % (e, l, w))
+
+    def as_div(self):
+        return self._render(lambda e, l, w: "<div>%s%s%s</div>" % (l, e, w))
+
+    def as_ul(self):
+        return self._render(lambda e, l, w: "<li>%s%s %s</li>" % (e, l, w))
+
+    def as_table(self):
+        return self._render(lambda e, l, w: "<tr><th>%s</th><td>%s%s</td></tr>" % (l, e, w))
+
+    def __str__(self):
+        return self.as_div()
+
+    def __html__(self):
+        return str(self)
+
     def non_field_errors(self):
         return self.errors.get("__all__", [])
 
