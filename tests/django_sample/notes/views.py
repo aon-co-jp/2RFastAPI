@@ -1,5 +1,7 @@
 import json
 
+from django.core.files.storage import default_storage
+
 from django.contrib.auth.decorators import login_required
 from django.forms.models import model_to_dict
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
@@ -192,4 +194,14 @@ def visits(request):
 @csrf_exempt
 def upload(request):
     f = request.FILES.get("file")
-    return JsonResponse({"size": f.size if f else 0})
+    if f is None:
+        return JsonResponse({"error": "file required"}, status=400)
+    head = f.read(5)
+    return JsonResponse({"name": f.name, "size": f.size, "type": f.content_type, "head": head.decode("latin-1"),
+                         "chunks": sum(1 for _ in f.chunks(4))})
+
+
+@csrf_exempt
+def store(request):
+    path = default_storage.save("uploads/" + request.FILES["file"].name, request.FILES["file"])
+    return JsonResponse({"path": path})

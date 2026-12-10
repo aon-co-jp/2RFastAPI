@@ -386,6 +386,7 @@ class _ReqTx(ast.NodeTransformer):
         self.post = False
         self.body = False
         self.session = False
+        self.files = False
         self.problems: List[str] = []
 
     def _is_req(self, n) -> bool:
@@ -436,6 +437,9 @@ class _ReqTx(ast.NodeTransformer):
             if a == "POST":
                 self.post = True
                 return ast.Name("_post", ast.Load())
+            if a == "FILES":
+                self.files = True
+                return ast.Name("_files", ast.Load())
             if a == "body":
                 self.body = True
                 return ast.Name("_raw", ast.Load())
@@ -615,6 +619,8 @@ class ModuleOut:
             pre.append("_raw = await _dj.body(%s)" % req)
         if tx.post:
             pre.append("_post = await _dj.post(%s)" % req)
+        if tx.files:
+            pre.append("_files = await _dj.files(%s)" % req)
         text = "async def %s(%s):\n" % (fname or fn.name, ", ".join(sig))
         if ast.get_docstring(fn) is None or not pre:
             text += _indent("\n".join(pre + [ast.unparse(mod)]))

@@ -105,6 +105,49 @@ async def post(request):
     return ImmutableMultiDict()
 
 
+class UploadedFile:
+    """request.FILES[...] item: name, size, content_type, charset, read(), chunks(), multiple_chunks()."""
+
+    def __init__(self, upload, data):
+        self.name = upload.filename
+        self.content_type = (upload.content_type or "").split(";")[0]
+        self.charset = None
+        self.size = len(data)
+        self._data = data
+        self._pos = 0
+
+    def read(self, n=-1):
+        end = len(self._data) if n is None or n < 0 else self._pos + n
+        out = self._data[self._pos:end]
+        self._pos += len(out)
+        return out
+
+    def seek(self, pos):
+        self._pos = pos
+
+    def chunks(self, chunk_size=65536):
+        for i in range(0, self.size, chunk_size):
+            yield self._data[i:i + chunk_size]
+
+    def multiple_chunks(self, chunk_size=65536):
+        return self.size > chunk_size
+
+    def __iter__(self):
+        return iter(self._data.splitlines(True))
+
+
+async def files(request):
+    """request.FILES: multipart file fields only (other bodies give an empty dict, as in Django)."""
+    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
+        return ImmutableMultiDict()
+    form = await request.form()
+    items = []
+    for k, v in form.multi_items():
+        if not isinstance(v, str):
+            items.append((k, UploadedFile(v, await v.read())))
+    return ImmutableMultiDict(items)
+
+
 # ---- responses ----------------------------------------------------------------------------------
 
 def JsonResponse(data, encoder=None, safe=True, json_dumps_params=None, status=200, **kw):

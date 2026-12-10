@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (24, 1)
+    assert (ok, todo) == (25, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("request.FILES", "csrf_token %} renders nothing", "ManyToManyField('self')", "DJANGO_SECRET_KEY", "login_required",
+    for s in ("default_storage", "csrf_token %} renders nothing", "ManyToManyField('self')", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -102,7 +102,7 @@ def test_post_form_reverse_reroute(tmp_path, monkeypatch):
 
 def test_not_converted_answer_501(tmp_path, monkeypatch):
     _, _, c, m = _app(tmp_path, monkeypatch)
-    for p in ("/api/upload/",):
+    for p in ("/api/store/",):
         r = c.get(p)
         assert r.status_code == 501 and "not converted" in r.json()["detail"]
     assert c.get("/api/raw/5/").text == "5"                                      # re_path unnamed group -> positional
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "24 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "25 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -148,3 +148,12 @@ def test_dates_m2m_session_user(tmp_path, monkeypatch):
         is_authenticated = True
     m._dj.USER_LOADER = lambda request: U()
     assert c.get("/api/whoami/").json() == {"user": "taro"}
+
+
+def test_upload(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    r = c.post("/api/upload/", files={"file": ("a.txt", b"hello world", "text/plain")}, data={"x": "1"})
+    assert r.status_code == 200 and r.json() == {"name": "a.txt", "size": 11, "type": "text/plain", "head": "hello", "chunks": 3}
+    assert c.post("/api/upload/", data={"x": "1"}).status_code == 400
+    big = c.post("/api/upload/", files={"file": ("b.bin", b"z" * 5000, "application/octet-stream")})
+    assert big.status_code == 200 and big.json()["size"] == 5000      # files are not limited by DATA_UPLOAD_MAX_MEMORY_SIZE

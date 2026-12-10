@@ -23,6 +23,7 @@ urlpatterns = [
     path("boards/having/<int:note>/", views.boards_having),
     path("visits/", views.visits),
     path("upload/", views.upload),
+    path("store/", views.store),
     path("echo/", views.echo),
     path("whoami/", views.whoami),
     path("private/", views.private),
