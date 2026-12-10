@@ -478,6 +478,9 @@ _LOOKUPS = {
     "iendswith": lambda c, v: sa.func.lower(c).endswith(str(v).lower(), autoescape=True),
     "isnull": lambda c, v: c.is_(None) if v else c.is_not(None),
     "range": lambda c, v: c.between(v[0], v[1]),
+    "regex": lambda c, v: c.regexp_match(str(v)),
+    "iregex": lambda c, v: (c.regexp_match("(?i)" + str(v)) if engine.dialect.name == "sqlite"
+                            else c.regexp_match(str(v), flags="i")),
 }
 
 
@@ -493,7 +496,15 @@ def _to_date(c):
     return sa.func.date(c) if engine.dialect.name == "sqlite" else sa.cast(c, sa.Date)
 
 
-_TRANSFORMS = {"year": _date_part("year"), "month": _date_part("month"), "day": _date_part("day"), "date": _to_date}
+def _week_day(c):
+    """Django week_day: 1 = Sunday ... 7 = Saturday."""
+    if engine.dialect.name == "sqlite":
+        return sa.cast(sa.func.strftime("%w", c), sa.Integer) + 1
+    return sa.extract("dow", c) + 1
+
+
+_TRANSFORMS = {"year": _date_part("year"), "month": _date_part("month"), "day": _date_part("day"), "date": _to_date,
+               "week_day": _week_day}
 
 
 def _coerce(transform, v):
@@ -556,10 +567,10 @@ class QuerySet:
             inner = sa.select(srcm._table.c.id).where(self._cond(srcm, rest, op, v, key))
             if kind == "fk":
                 return model._table.c.id.in_(sa.select(srcm._table.c[field + "_id"]).where(srcm._table.c.id.in_(inner)))
-            tname, pivot, own, other = srcm._m2m[field]
+            tname, pivot, own, other = srcm._m2m[field][:4]
             return model._table.c.id.in_(sa.select(pivot.c[other]).where(pivot.c[own].in_(inner)))
         if parts[0] in model._m2m:
-            tname, pivot, own, other = model._m2m[parts[0]]
+            tname, pivot, own, other = model._m2m[parts[0]][:4]
             target = MODELS[tname]
             inner = (_LOOKUPS[op](pivot.c[other], v) if parts[1:] in (["id"], ["pk"])
                      else pivot.c[other].in_(sa.select(target._table.c.id).where(self._cond(target, parts[1:], op, v, key))))
@@ -700,8 +711,9 @@ class QuerySet:
 class ManyRelated:
     """instance.<many-to-many field>: all/filter/count/add/remove/clear/set, like Django's related manager."""
 
-    def __init__(self, inst, tname, pivot, own, other):
+    def __init__(self, inst, tname, pivot, own, other, symmetrical=False):
         self.inst, self.target, self.pivot, self.own, self.other = inst, MODELS[tname], pivot, own, other
+        self.sym = symmetrical  # ManyToManyField("self"): a.f.add(b) also adds b.f -> a, as in Django
 
     def _ids(self):
         return sa.select(self.pivot.c[self.other]).where(self.pivot.c[self.own] == self.inst.id)
@@ -725,15 +737,24 @@ class ManyRelated:
                 if k not in have:
                     cx.execute(self.pivot.insert().values(**{self.own: self.inst.id, self.other: k}))
                     have.add(k)
+                    if self.sym and k != self.inst.id:
+                        back = sa.select(self.pivot.c.id).where(self.pivot.c[self.own] == k).where(self.pivot.c[self.other] == self.inst.id)
+                        if cx.execute(back).first() is None:
+                            cx.execute(self.pivot.insert().values(**{self.own: k, self.other: self.inst.id}))
 
     def remove(self, *objs):
         with engine.begin() as cx:
             cx.execute(self.pivot.delete().where(self.pivot.c[self.own] == self.inst.id)
                        .where(self.pivot.c[self.other].in_(self._keys(objs))))
+            if self.sym:
+                cx.execute(self.pivot.delete().where(self.pivot.c[self.other] == self.inst.id)
+                           .where(self.pivot.c[self.own].in_(self._keys(objs))))
 
     def clear(self):
         with engine.begin() as cx:
             cx.execute(self.pivot.delete().where(self.pivot.c[self.own] == self.inst.id))
+            if self.sym:
+                cx.execute(self.pivot.delete().where(self.pivot.c[self.other] == self.inst.id))
 
     def set(self, objs):
         self.clear()
@@ -788,7 +809,7 @@ def reverse_m2m(target, accessor, src, field, qname=None):
     REVERSE_Q.setdefault(target, {})[qname or src.lower()] = ("m2m", src, field)
 
     def get(inst):
-        tname, pivot, own, other = MODELS[src]._m2m[field]
+        tname, pivot, own, other = MODELS[src]._m2m[field][:4]
         return ManyRelated(inst, src, pivot, other, own)
     REVERSE.setdefault(target, {})[accessor] = get
 

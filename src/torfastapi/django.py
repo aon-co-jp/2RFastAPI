@@ -34,8 +34,8 @@ QS_OK = {"all", "filter", "exclude", "get", "create", "get_or_create", "count", 
 QS_BAD = {"annotate", "aggregate", "raw", "extra", "bulk_create",
           "bulk_update", "distinct", "only", "defer", "using", "in_bulk", "iterator", "union", "intersection",
           "difference", "select_for_update", "update_or_create", "latest", "earliest", "dates", "datetimes"}
-UNSUP_LOOKUPS = {"week_day", "iso_week_day", "week", "iso_year", "quarter", "time",
-                 "hour", "minute", "second", "regex", "iregex", "search", "contained_by", "overlap",
+UNSUP_LOOKUPS = {"iso_week_day", "week", "iso_year", "quarter", "time",
+                 "hour", "minute", "second", "search", "contained_by", "overlap",
                  "has_key", "has_keys", "has_any_keys", "trigram_similar", "unaccent"}
 LOOKUPS = {"exact", "iexact", "gt", "gte", "lt", "lte", "in", "contains", "icontains", "startswith",
            "istartswith", "endswith", "iendswith", "isnull"}
@@ -815,15 +815,25 @@ class Converter:
             if kind == "ManyToManyField":
                 target = call.args[0] if call.args else _kw(call, "to")
                 tname = _const(target) if isinstance(target, ast.Constant) else (target.id if isinstance(target, ast.Name) else None)
-                if not tname or tname == "self" or "." in tname or _kw(call, "through") is not None:
-                    self.rep.problem(where, "%s.%s: ManyToManyField(%s) is not converted (self, other app or through=)" % (n.name, fname, ast.unparse(call)[len("models.ManyToManyField("):-1]))
+                if not tname or "." in tname or _kw(call, "through") is not None:
+                    self.rep.problem(where, "%s.%s: ManyToManyField(%s) is not converted (other app or through=)" % (n.name, fname, ast.unparse(call)[len("models.ManyToManyField("):-1]))
                     continue
-                ttable = self._table_of(mo, tname, app)
-                own, other = n.name.lower() + "_id", tname.lower() + "_id"
+                selfref = tname in ("self", n.name)
+                if tname == "self":
+                    tname = n.name
+                sym = selfref and _const(_kw(call, "symmetrical")) is not False
+                ttable = table if selfref else self._table_of(mo, tname, app)
+                if selfref:
+                    own, other = "from_%s_id" % n.name.lower(), "to_%s_id" % n.name.lower()
+                else:
+                    own, other = n.name.lower() + "_id", tname.lower() + "_id"
                 m2m.append("%r: (%r, sa.Table(%r, _dj.metadata, sa.Column(\"id\", sa.Integer, primary_key=True), "
                            "sa.Column(%r, sa.Integer, sa.ForeignKey(\"%s.id\"), nullable=False), "
                            "sa.Column(%r, sa.Integer, sa.ForeignKey(\"%s.id\"), nullable=False), sa.UniqueConstraint(%r, %r)), %r, %r)"
                            % (fname, tname, "%s_%s" % (table, fname), own, table, other, ttable, own, other, own, other))
+                if sym:
+                    m2m[-1] = m2m[-1][:-1] + ", True)"
+                    continue  # symmetrical: no reverse accessor, as in Django
                 rel = self._related_name(call, n.name, where, fname)
                 if rel:
                     reverse.append("_dj.reverse_m2m(%r, %r, %r, %r, %r)" % (tname, rel, n.name, fname, self._query_name(call, n.name)))

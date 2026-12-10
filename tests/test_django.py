@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (29, 1)
+    assert (ok, todo) == (31, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("default_storage", "csrf_token %} renders nothing", "ManyToManyField('self')", "DJANGO_SECRET_KEY", "login_required",
+    for s in ("default_storage", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -48,7 +48,7 @@ def test_models_crud(tmp_path, monkeypatch):
     r = c.post("/api/notes/new/", json={"title": "buy milk", "priority": 2, "tag": "home"})
     assert r.status_code == 201
     first = r.json()
-    assert first == {"id": 1, "title": "buy milk", "body": "", "done": False, "priority": 2, "tag": 1}
+    assert first == {"id": 1, "title": "buy milk", "body": "", "done": False, "priority": 2, "tag": 1, "watchers": []}
     c.post("/api/notes/new/", json={"title": "write report", "priority": 5})
     c.post("/api/notes/new/", json={"title": "milk again"})
     d = c.get("/api/notes/").json()
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "29 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "31 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -182,3 +182,15 @@ def test_reverse_lookups(tmp_path, monkeypatch):
     c.post("/api/boards/", json={"name": "x", "notes": [1, 2]})
     assert c.get("/api/boards/x/notes/").json() == {"notes": ["milk", "report"]}  # Note.objects.filter(boards__name=)
     assert c.get("/api/boards/y/notes/").json() == {"notes": []}
+
+
+def test_self_m2m_regex_week_day(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    for t in ("milk", "Mail", "report"):
+        c.post("/api/notes/new/", json={"title": t})
+    assert c.post("/api/notes/1/link/2/").json() == {"note": [2], "other": [1]}   # symmetrical ManyToManyField("self")
+    assert c.post("/api/notes/1/link/3/").json() == {"note": [2, 3], "other": [1]}
+    assert c.post("/api/notes/1/link/9/").status_code == 404
+    r = c.get("/api/match/", params={"re": "^m"}).json()
+    assert r == {"titles": ["milk", "Mail"], "today": 3}                         # __iregex, __week_day
+    assert c.get("/api/match/", params={"re": "t$"}).json()["titles"] == ["report"]

@@ -27,6 +27,8 @@ urlpatterns = [
     path("tags/<str:name>/notes/", views.tag_notes),
     path("notes/<int:pk>/boards/", views.note_boards),
     path("tags-used/", views.tags_used),
+    path("notes/<int:pk>/link/<int:other>/", views.link),
+    path("match/", views.match),
     path("boards/<str:name>/notes/", views.notes_on_board),
     path("echo/", views.echo),
     path("whoami/", views.whoami),

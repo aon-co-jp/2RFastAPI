@@ -226,3 +226,21 @@ def notes_on_board(request, name):
 def note_boards(request, pk):
     note = get_object_or_404(Note, pk=pk)
     return JsonResponse({"boards": list(note.boards.values_list("name", flat=True))})
+
+
+@csrf_exempt
+@require_POST
+def link(request, pk, other):
+    note = get_object_or_404(Note, pk=pk)
+    note.watchers.add(get_object_or_404(Note, pk=other))
+    back = get_object_or_404(Note, pk=other)
+    return JsonResponse({"note": sorted(note.watchers.values_list("id", flat=True)),
+                         "other": sorted(back.watchers.values_list("id", flat=True))})
+
+
+def match(request):
+    import datetime
+    rx = request.GET.get("re", "")
+    wd = datetime.date.today().isoweekday() % 7 + 1
+    return JsonResponse({"titles": list(Note.objects.filter(title__iregex=rx).order_by("id").values_list("title", flat=True)),
+                         "today": Note.objects.filter(created__week_day=wd).count()})
