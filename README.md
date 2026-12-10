@@ -213,3 +213,25 @@ WSL: `bash run-tests.sh`(`2FastAPI` を隣に置く / keep 2FastAPI checked out 
 - Supported: `path` (int/str/slug/uuid/path converters), `re_path` (named groups only; one Starlette convertor is registered per group), `include` (string, list, namespace, `app_name`), `name=` with `reverse` / `redirect("ns:name", ...)`; function views (`request.GET`/`POST`/`body`/`META["HTTP_*"]`/`COOKIES`/`path`/`method`), `View` class views (get/post/put/patch/delete, class attributes), `TemplateView`/`RedirectView.as_view(...)`; `JsonResponse`, `HttpResponse` (default `text/html`), `HttpResponseBadRequest` and friends, `Http404`, `render` (Jinja2; `{% empty %}`, `forloop.*` and `|f:arg` are rewritten), `get_object_or_404`, `model_to_dict`; `@require_GET`/`@require_POST`/`@require_http_methods`/`@csrf_exempt`. Simple `models.py` models (text, numbers, booleans, dates, Decimal, JSON, UUID, ForeignKey/OneToOne; `default`, `null`, `unique`, `auto_now(_add)`, `Meta.ordering`/`db_table`) become SQLAlchemy Core tables with `objects.all/filter/exclude/get/create/get_or_create/count/exists/first/last/order_by/values/values_list/update/delete` (simple lookups such as `__icontains`). Bodies above `DATA_UPLOAD_MAX_MEMORY_SIZE` answer 400.
 - Not converted (501 or reported): `request.user`, sessions, auth decorators such as `@login_required` (501 until a function is put in `_django_compat.MIDDLEWARE`), all MIDDLEWARE including the CSRF check, unnamed regex groups, Django-only template tags such as `{% url %}` and `{% csrf_token %}`, ManyToMany, lookups across relations, `select_related` and similar, the admin (`admin.py`), migrations (tables are created when missing).
 - **Measured** (WSL Ubuntu-24.04, `/root/pt-venv`, `rfastapi.backend()` = `rust`): the sample `tests/django_sample` (14 of 16 routes converted, 2 answer 501, 1 regex route reported only) was converted and every path behaved as expected under uvicorn + curl: 200 (template, JSON, list, search, FK, PUT update, form POST, `re_path`), 201 (create), 204 (delete), 302 (redirects, `redirect("notes:detail")`), 400 (bad JSON, empty title, empty form, a 1025-byte body; 1024 bytes give 200), 404 (unknown path, `<int>` mismatch, after delete, `re_path` mismatch), 405 (method not allowed), 501 (the two unconverted routes and `login_required`). pytest: all 40 tests pass, 7 of them new.
+
+## 2026-12-10 追記: Django 変換の第2段 / Update: Django conversion round 2
+
+**日本語**
+- 新しく変換できるもの:
+  - `re_path` の名前の無いグループ(Django と同じく位置引数でビューへ渡す。名前ありと混在は Django が無名を無視するため未変換として報告)
+  - テンプレートの `{% url 'name' a k=v %}`(生成コードの `reverse()` を呼ぶ `django_url(...)` に書き換え。`as 変数` の形は未変換)
+  - `{% csrf_token %}`(何も出力しない。CSRF 検査は変換しないことを `MIGRATION.md` に記録)
+  - `select_related`・`prefetch_related`(結果は同じで、関連はアクセス時に読む。問い合わせ回数は増える)
+  - 関連をまたぐ検索語 `tag__name=...`・`a__b__c__icontains=...`(ForeignKey を `IN (SELECT id ...)` に変換)
+- 引き続き未変換(501 で報告): `__year` などの日付・`__regex`・`__range` の検索語、`request.user`・session・認証デコレーター、ManyToMany、MIDDLEWARE。
+- **実測**(WSL Ubuntu-24.04、`rfastapi.backend()`=`rust`): 見本のルートは 19 本で、17 本を変換、2 本(`request.user`・`created__year`)は 501。uvicorn+curl で全経路が期待どおり(`{% url %}` の出力 `/api/notes/1/`・`/api/archive/2026/`、`tag__name` の検索、`{% csrf_token %}` のフォーム 200、名前なし `re_path` の `/api/raw/5/` は 200・`/api/raw/x/` は 404、ほか前回と同じ 200/201/204/302/400/404/405/501)。pytest 40 件成功。
+
+**English**
+- Newly converted:
+  - unnamed `re_path` groups (passed positionally to the view, as Django does; mixing them with named groups is reported, because Django ignores the unnamed ones)
+  - template `{% url 'name' a k=v %}` (rewritten to `django_url(...)`, which calls the generated `reverse()`; the `as var` form is not converted)
+  - `{% csrf_token %}` (renders nothing; `MIGRATION.md` records that the CSRF check is not converted)
+  - `select_related` / `prefetch_related` (same results; relations are read on access, so more queries)
+  - lookups across relations such as `tag__name=...` and `a__b__c__icontains=...` (ForeignKey becomes `IN (SELECT id ...)`)
+- Still not converted (reported, 501): date lookups such as `__year`, `__regex`, `__range`; `request.user`, sessions, auth decorators; ManyToMany; MIDDLEWARE.
+- **Measured** (WSL Ubuntu-24.04, `rfastapi.backend()` = `rust`): the sample has 19 routes, 17 converted, 2 (`request.user`, `created__year`) answer 501. Every path behaved as expected under uvicorn + curl (`{% url %}` gave `/api/notes/1/` and `/api/archive/2026/`, the `tag__name` lookup, the form with `{% csrf_token %}` 200, unnamed `re_path` `/api/raw/5/` 200 and `/api/raw/x/` 404, plus the same 200/201/204/302/400/404/405/501 as before). 40 pytest tests pass.

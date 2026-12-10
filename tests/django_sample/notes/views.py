@@ -135,3 +135,12 @@ def archive(request, year):
 
 def raw_number(request, n):
     return HttpResponse(n)
+
+
+def by_tag(request, name):
+    qs = Note.objects.select_related("tag").filter(tag__name=name)
+    return JsonResponse({"tag": name, "titles": [n.title for n in qs]})
+
+
+def stats(request):
+    return JsonResponse({"this_year": Note.objects.filter(created__year=2026).count()})

@@ -23,9 +23,9 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (14, 2)
+    assert (ok, todo) == (17, 2)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
-    for s in ("request.user", "{% csrf_token %}", "ManyToManyField", "^raw/(", "login_required",
+    for s in ("request.user", "csrf_token %} renders nothing", "ManyToManyField", "created__year", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
         assert s in rep, s
 
@@ -61,6 +61,9 @@ def test_models_crud(tmp_path, monkeypatch):
     assert c.get("/api/notes/milk/search/").json()["hits"] == [{"id": 1, "title": "buy milk"}, {"id": 3, "title": "milk again"}]
     page = c.get("/api/notes/1/page/").text                                     # {% for %}{% empty %} + forloop
     assert "1. milk again" in page and "2. write report" in page
+    assert '<a href="/api/notes/1/">json</a>' in page and '<a href="/api/archive/2026/">archive</a>' in page   # {% url %}
+    assert c.get("/api/bytag/home/").json() == {"tag": "home", "titles": ["buy milk"]}   # tag__name + select_related
+    assert c.get("/api/bytag/none/").json()["titles"] == []
     assert c.delete("/api/notes/2/").status_code == 204
     assert c.get("/api/notes/2/").status_code == 404                            # get_object_or_404
     assert c.delete("/api/notes/2/").status_code == 404                         # raise Http404
@@ -97,10 +100,13 @@ def test_post_form_reverse_reroute(tmp_path, monkeypatch):
 
 def test_not_converted_answer_501(tmp_path, monkeypatch):
     _, _, c, m = _app(tmp_path, monkeypatch)
-    for p in ("/api/whoami/", "/api/form/"):
+    for p in ("/api/whoami/", "/api/stats/"):
         r = c.get(p)
         assert r.status_code == 501 and "not converted" in r.json()["detail"]
-    assert c.get("/api/raw/5/").status_code == 404                               # unconvertible re_path is reported, not served
+    assert c.get("/api/raw/5/").text == "5"                                      # re_path unnamed group -> positional
+    assert c.get("/api/raw/x/").status_code == 404
+    r = c.get("/api/form/")                                                      # {% csrf_token %} renders nothing
+    assert r.status_code == 200 and '<form method="post"><input name="name"></form>' in r.text
     r = c.get("/api/private/")                                                   # @login_required -> 501 until plugged in
     assert r.status_code == 501 and "login_required" in r.json()["detail"]
     m._dj.MIDDLEWARE["login_required"] = lambda request: None
@@ -109,5 +115,5 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "14 routes translated, 2 TODO" in capsys.readouterr().err
+    assert "17 routes translated, 2 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))

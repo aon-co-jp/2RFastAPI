@@ -192,6 +192,7 @@ def render(request, template_name, context=None, content_type=None, status=None,
     if _templates is None:
         from fastapi.templating import Jinja2Templates
         _templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
+        _templates.env.globals["django_url"] = lambda name, *a, **k: reverse(name, args=a, kwargs=k)
     ctx = dict(context or {})
     return _templates.TemplateResponse(request, template_name, ctx, status_code=status or 200,
                                        media_type=content_type or "text/html")
@@ -350,10 +351,27 @@ class QuerySet:
             op = "exact"
             if len(parts) > 1 and parts[-1] in _LOOKUPS:
                 op = parts.pop()
-            if len(parts) != 1:
-                raise NotImplementedError("lookup across relations is not converted: " + key)
-            out.append(_LOOKUPS[op](self._col(parts[0]), getattr(v, "pk", v)))
+            out.append(self._cond(self.model, parts, op, getattr(v, "pk", v), key))
         return out
+
+    def _cond(self, model, parts, op, v, key):
+        """field / fk__field / fk__fk__field: a relation becomes `fk_id IN (SELECT id FROM target WHERE ...)`."""
+        qs = QuerySet(model)
+        if len(parts) == 1:
+            return _LOOKUPS[op](qs._col(parts[0]), v)
+        if parts[0] not in model._fks:
+            raise NotImplementedError("lookup %s: %s is not a ForeignKey of %s" % (key, parts[0], model.__name__))
+        target = MODELS[model._fks[parts[0]]]
+        if len(parts) == 2 and parts[1] in ("id", "pk"):
+            return _LOOKUPS[op](qs._col(parts[0]), v)
+        sub = sa.select(target._table.c.id).where(self._cond(target, parts[1:], op, v, key))
+        return model._table.c[parts[0] + "_id"].in_(sub)
+
+    def select_related(self, *a):
+        return self._clone()  # relations are loaded lazily on access (more queries, same results)
+
+    def prefetch_related(self, *a):
+        return self._clone()
 
     def all(self):
         return self._clone()

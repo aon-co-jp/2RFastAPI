@@ -15,6 +15,8 @@ urlpatterns = [
     path("notes/<slug:word>/search/", views.search),
     path("form/", views.form_page),
     path("tags/", views.tags),
+    path("bytag/<str:name>/", views.by_tag),
+    path("stats/", views.stats),
     path("echo/", views.echo),
     path("whoami/", views.whoami),
     path("private/", views.private),

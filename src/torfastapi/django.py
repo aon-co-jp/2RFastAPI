@@ -30,10 +30,13 @@ DEC_DROP = {"cache_page", "never_cache", "gzip_page", "vary_on_headers", "vary_o
 VIEW_BASES = {"View", "TemplateView", "RedirectView"}
 REQ_OK = {"query_params", "method", "headers", "cookies", "url", "client", "path_params"}
 QS_OK = {"all", "filter", "exclude", "get", "create", "get_or_create", "count", "exists", "first", "last",
-         "order_by", "values", "values_list", "update", "delete"}
-QS_BAD = {"select_related", "prefetch_related", "annotate", "aggregate", "raw", "extra", "bulk_create",
+         "order_by", "values", "values_list", "update", "delete", "select_related", "prefetch_related"}
+QS_BAD = {"annotate", "aggregate", "raw", "extra", "bulk_create",
           "bulk_update", "distinct", "only", "defer", "using", "in_bulk", "iterator", "union", "intersection",
           "difference", "select_for_update", "update_or_create", "latest", "earliest", "dates", "datetimes"}
+UNSUP_LOOKUPS = {"year", "month", "day", "week_day", "iso_week_day", "week", "iso_year", "quarter", "date", "time",
+                 "hour", "minute", "second", "regex", "iregex", "range", "search", "contained_by", "overlap",
+                 "has_key", "has_keys", "has_any_keys", "trigram_similar", "unaccent"}
 LOOKUPS = {"exact", "iexact", "gt", "gte", "lt", "lte", "in", "contains", "icontains", "startswith",
            "istartswith", "endswith", "iendswith", "isnull"}
 FIELD_TYPES = {
@@ -196,9 +199,13 @@ class Urls:
         out, params, i, end_anchor = [], [], 0, False
         while i < len(s):
             ch = s[i]
-            if s.startswith("(?P<", i):
-                j = s.index(">", i)
-                name = s[i + 4:j]
+            if s.startswith("(?P<", i) or (ch == "(" and not s.startswith("(?", i)):
+                if ch == "(" and not s.startswith("(?P<", i):
+                    j = i
+                    name = "_pos%d" % len([p for p in params if p[0].startswith("_pos")])
+                else:
+                    j = s.index(">", i)
+                    name = s[i + 4:j]
                 depth, k = 1, j + 1
                 while k < len(s) and depth:
                     if s[k] == "\\":
@@ -219,10 +226,13 @@ class Urls:
                 end_anchor = True
                 i += 1
             elif ch in ".^$*+?{}[]|()\\":
-                return None, None, "re_path %r: regex outside named groups (unnamed groups, classes, quantifiers) is not converted" % rx
+                return None, None, "re_path %r: regex outside groups (classes, quantifiers, alternation) is not converted" % rx
             else:
                 out.append(ch)
                 i += 1
+        kinds = {p[0].startswith("_pos") for p in params}
+        if len(kinds) > 1:
+            return None, None, "re_path %r mixes named and unnamed groups (Django ignores the unnamed ones); not converted" % rx
         if final and not end_anchor:
             self.rep.note("re_path %r has no `$`: Django matches it as a prefix, the converted route matches the whole path only." % rx)
         return "".join(out), params, None
@@ -520,14 +530,11 @@ class ModuleOut:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("filter", "exclude", "get", "get_or_create", "get_object_or_404"):
                 for k in n.keywords:
                     if k.arg and "__" in k.arg:
-                        parts = k.arg.split("__")
-                        if parts[-1] in LOOKUPS:
-                            parts.pop()
-                        if len(parts) != 1:
+                        if k.arg.split("__")[-1] in UNSUP_LOOKUPS:
                             out.append("lookup %s=" % k.arg)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("get_object_or_404", "get_list_or_404"):
                 for k in n.keywords:
-                    if k.arg and "__" in k.arg and k.arg.split("__")[-1] not in LOOKUPS:
+                    if k.arg and "__" in k.arg and k.arg.split("__")[-1] in UNSUP_LOOKUPS:
                         out.append("lookup %s=" % k.arg)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "render" and len(n.args) > 1:
                 tpl = _const(n.args[1])
@@ -651,6 +658,8 @@ class ModuleOut:
 
 _TPL_REWRITES = [
     (re.compile(r"{%\s*empty\s*%}"), "{% else %}"),
+    (re.compile(r"{%\s*csrf_token\s*%}"), ""),
+    (re.compile(r"{%\s*url\s+((?:\"[^\"]*\"|'[^']*')(?:\s+(?!as\b)(?:[\w.]+=)?(?:\"[^\"]*\"|'[^']*'|[\w.]+))*)\s*%}"), lambda m: _url_tag(m.group(1))),
     (re.compile(r"{%\s*load\s+[\w ]+%}"), ""),
     (re.compile(r"forloop\.counter0"), "loop.index0"),
     (re.compile(r"forloop\.counter"), "loop.index"),
@@ -660,8 +669,14 @@ _TPL_REWRITES = [
     (re.compile(r"forloop\.last"), "loop.last"),
     (re.compile(r"\|(\w+):(\"[^\"]*\"|'[^']*'|[\w.]+)"), r"|\1(\2)"),
 ]
-_TPL_BAD = re.compile(r"{%\s*(url|csrf_token|static|with|ifchanged|cycle|regroup|spaceless|now|widthratio|templatetag|lorem|firstof|ifequal|ifnotequal|comment|trans|blocktrans|translate|blocktranslate)\b")
+_TPL_BAD = re.compile(r"{%\s*(url|static|with|ifchanged|cycle|regroup|spaceless|now|widthratio|templatetag|lorem|firstof|ifequal|ifnotequal|comment|trans|blocktrans|translate|blocktranslate)\b")
 _TPL_BAD_FILTERS = re.compile(r"\|(date|time|timesince|timeuntil|linebreaksbr|linebreaks|yesno|pluralize|floatformat|slugify|truncatechars|truncatewords|naturaltime|intcomma|default_if_none|add|cut|stringformat|safeseq|escapejs|urlize|dictsort)\b")
+
+
+def _url_tag(args: str) -> str:
+    """{% url 'name' a b k=v %} -> {{ django_url('name', a, b, k=v) }} (reverse() in the generated runtime)."""
+    toks = re.findall(r"\"[^\"]*\"|'[^']*'|[\w.]+=(?:\"[^\"]*\"|'[^']*'|[\w.]+)|[\w.]+", args)
+    return "{{ django_url(%s) }}" % ", ".join(toks)
 
 
 class Converter:
@@ -692,6 +707,8 @@ class Converter:
                         continue
                     with open(p, encoding="utf-8") as fh:
                         src = fh.read()
+                    if re.search(r"{%\s*csrf_token\s*%}", src):
+                        self.rep.note("template %s: {%% csrf_token %%} renders nothing (the CSRF check is not converted)" % name)
                     for rx, rep in _TPL_REWRITES:
                         src = rx.sub(rep, src)
                     probs = sorted({"{%% %s %%}" % m.group(1) for m in _TPL_BAD.finditer(src)} |
@@ -860,6 +877,8 @@ class Converter:
         where = "%s:%d" % (mo.mod.rel, node.lineno) if node is not None else r.where
         if node is None:
             raise ValueError("view %s.%s not found" % r.view[1:])
+        if kind in ("func", "class"):
+            self._positional(r, node)
         if kind == "func":
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 raise ValueError("%s is not a function" % r.view[2])
@@ -948,6 +967,26 @@ class Converter:
         if probs:
             raise ValueError("; ".join(probs))
         return routes
+
+    def _positional(self, r: Route, node) -> None:
+        """re_path unnamed groups are passed positionally (as Django does): give them the view's parameter names."""
+        pos = [p for p, _ in r.params if p.startswith("_pos")]
+        if not pos:
+            return
+        fn = node
+        if isinstance(node, ast.ClassDef):
+            fn = next((m for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in HTTP_METHODS), None)
+            if fn is None:
+                return
+        names = [a.arg for a in fn.args.args][2 if isinstance(node, ast.ClassDef) else 1:]
+        keep = [p for p, _ in r.params if not p.startswith("_pos")]
+        free = [n for n in names if n not in keep]
+        if len(free) < len(pos):
+            raise ValueError("re_path has %d unnamed groups but the view takes %d positional parameters" % (len(pos), len(free)))
+        ren = dict(zip(pos, free))
+        for old, new in ren.items():
+            r.path = r.path.replace("{%s:" % old, "{%s:" % new)
+        r.params = [(ren.get(p, p), a) for p, a in r.params]
 
     def convert(self, out_dir: str) -> Tuple[int, int]:
         st = self.proj.settings
