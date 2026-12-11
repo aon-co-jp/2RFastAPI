@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (44, 1)
+    assert (ok, todo) == (46, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "44 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "46 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -321,3 +321,41 @@ def test_m2m_through(tmp_path, monkeypatch):
     assert r.json()["people"] == ["ann", "bob"] and r.json()["roles"] == ["editor", "reader"]
     assert c.post("/api/notes/1/join/", data={"name": "ann", "role": "x"}).json()["roles"] == ["editor", "reader"]  # no duplicate
     assert c.post("/api/notes/9/join/", data={"name": "ann"}).status_code == 404
+
+
+def test_formset(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    mf = {"form-TOTAL_FORMS": "3", "form-INITIAL_FORMS": "0"}
+    r = c.post("/api/form/lines/", data=dict(mf, **{"form-0-item": "pen", "form-0-qty": "2",
+                                                  "form-1-item": "ink", "form-1-qty": "3", "form-1-DELETE": "on"}))
+    assert r.json() == {"lines": [{"item": "pen", "qty": 2}], "total": 2}          # extra form 2 left empty
+    r = c.post("/api/form/lines/", data={"form-0-item": "pen"})
+    assert r.status_code == 400 and r.json()["non_form"][0].startswith(
+        "ManagementForm data is missing or has been tampered with. Missing fields: form-TOTAL_FORMS, form-INITIAL_FORMS.")
+    r = c.post("/api/form/lines/", data=dict(mf, **{"form-0-item": "pen", "form-0-qty": "0"}))
+    assert r.json()["errors"][0] == {"qty": ["Ensure this value is greater than or equal to 1."]}
+    r = c.post("/api/form/lines/", data=dict(mf))
+    assert r.json()["errors"][0] == {"item": ["This field is required."], "qty": ["This field is required."]}  # min_num form
+    many = {"form-TOTAL_FORMS": "4", "form-INITIAL_FORMS": "0"}
+    for i in range(4):
+        many["form-%d-item" % i], many["form-%d-qty" % i] = "x", "1"
+    assert c.post("/api/form/lines/", data=many).json()["non_form"] == ["Please submit at most 3 forms."]
+    huge = {"form-TOTAL_FORMS": "999999", "form-INITIAL_FORMS": "0"}       # capped by absolute_max (2000)
+    assert c.post("/api/form/lines/", data=huge).status_code == 400
+
+
+def test_model_formset(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    html = c.get("/api/form/tags/").text
+    assert 'name="form-TOTAL_FORMS"' in html and 'value="1"' in html and 'name="form-0-name"' in html
+    r = c.post("/api/form/tags/", data={"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "0", "form-0-name": "work"})
+    assert r.json() == {"saved": ["work"], "deleted": [], "tags": ["work"]}
+    c.post("/api/form/tags/", data={"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "0", "form-0-name": "home"})
+    r = c.post("/api/form/tags/", data={"form-TOTAL_FORMS": "3", "form-INITIAL_FORMS": "2",
+                                        "form-0-id": "1", "form-0-name": "office",
+                                        "form-1-id": "2", "form-1-name": "home", "form-1-DELETE": "on",
+                                        "form-2-name": ""})
+    assert r.json() == {"saved": ["office"], "deleted": ["home"], "tags": ["office"]}
+    r = c.post("/api/form/tags/", data={"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "1", "form-0-id": "77", "form-0-name": "z"})
+    assert r.status_code == 400 and r.json()["errors"][0]["id"] == [
+        "Select a valid choice. That choice is not one of the available choices."]

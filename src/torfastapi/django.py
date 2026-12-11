@@ -21,7 +21,7 @@ COMPAT = {
     "HttpResponseGone", "HttpResponseServerError", "HttpResponseNotAllowed", "HttpResponseNotModified",
     "HttpResponseRedirect", "HttpResponsePermanentRedirect", "Http404", "PermissionDenied", "SuspiciousOperation",
     "BadRequest", "ObjectDoesNotExist", "MultipleObjectsReturned", "reverse", "redirect", "render",
-    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "default_storage", "SuspiciousFileOperation", "cache", "caches", "send_mail", "send_mass_mail", "mail", "BadHeaderError",
+    "get_object_or_404", "get_list_or_404", "model_to_dict", "timezone", "forms", "ValidationError", "formset_factory", "modelformset_factory", "modelform_factory", "BaseFormSet", "BaseModelFormSet", "all_valid", "default_storage", "SuspiciousFileOperation", "cache", "caches", "send_mail", "send_mass_mail", "mail", "BadHeaderError",
 }
 DEC_METHODS = {"require_POST": ["POST"], "require_GET": ["GET"], "require_safe": ["GET", "HEAD"]}
 DEC_GUARD = {"login_required", "permission_required", "user_passes_test", "staff_member_required"}

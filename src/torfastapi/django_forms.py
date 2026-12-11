@@ -242,6 +242,10 @@ class ModelChoiceField(Field):
             raise ValidationError(self.msg("invalid_choice", "Select a valid choice. That choice is not one of the available choices."), code="invalid_choice")
 
 
+class HiddenInput(IntegerField):
+    """An integer field rendered as <input type="hidden"> (formset management and id fields)."""
+
+
 class ErrorDict(dict):
     def as_data(self):
         return self
@@ -281,11 +285,40 @@ class Form(metaclass=_FormMeta):
         self.initial = dict(initial or {})
         self.fields = dict(self.base_fields)
         self._errors = None
+        self.prefix = prefix
+        self.empty_permitted = kw.get("empty_permitted", False)
+        self.use_required_attribute = kw.get("use_required_attribute", True)
+
+    def add_prefix(self, name):
+        return "%s-%s" % (self.prefix, name) if self.prefix else name
+
+    def has_changed(self):
+        # Django compares each field's submitted value with its initial value.
+        for name, field in self.fields.items():
+            if isinstance(field, FileField):
+                if hasattr(self.files, "get") and self.files.get(self.add_prefix(name)) is not None:
+                    return True
+                continue
+            raw = self._value(name)
+            init = self.initial.get(name, field.initial)
+            if isinstance(field, BooleanField):
+                if (bool(raw) and raw not in ("false", "0", "off", "False")) != bool(init):
+                    return True
+                continue
+            if isinstance(raw, (list, tuple)):
+                if [str(x) for x in raw] != [str(x) for x in (init or [])]:
+                    return True
+                continue
+            a = "" if raw in EMPTY else str(raw)
+            b = "" if init in EMPTY else str(init)
+            if a != b:
+                return True
+        return False
 
     def _value(self, name):
         if isinstance(self.fields.get(name), ModelMultipleChoiceField) and hasattr(self.data, "getlist"):
-            return self.data.getlist(name)          # form data: ?tags=1&tags=2
-        return self.data.get(name) if hasattr(self.data, "get") else None
+            return self.data.getlist(self.add_prefix(name))   # form data: ?tags=1&tags=2
+        return self.data.get(self.add_prefix(name)) if hasattr(self.data, "get") else None
 
     @property
     def errors(self):
@@ -310,11 +343,13 @@ class Form(metaclass=_FormMeta):
         self.cleaned_data = {}
         if not self.is_bound:
             return
+        if self.empty_permitted and not self.has_changed():
+            return                                  # an untouched extra form of a formset is valid and empty
         for name, field in self.fields.items():
             raw = self.initial.get(name, field.initial) if field.disabled else self._value(name)
             try:
                 if isinstance(field, FileField):
-                    value = field.clean(self.files.get(name) if hasattr(self.files, "get") else None,
+                    value = field.clean(self.files.get(self.add_prefix(name)) if hasattr(self.files, "get") else None,
                                         self.initial.get(name, field.initial))
                 else:
                     value = field.clean(raw)
@@ -345,13 +380,15 @@ class Form(metaclass=_FormMeta):
     # ---- HTML (Django's default templates, simplified: <label>, <input>/<select>, error lists) ----
     def _widget(self, name, field):
         from markupsafe import escape
-        value = self.data.get(name) if self.is_bound and hasattr(self.data, "get") else self.initial.get(name, field.initial)
-        attrs = ' name="%s"' % name
+        value = self.data.get(self.add_prefix(name)) if self.is_bound and hasattr(self.data, "get") else self.initial.get(name, field.initial)
+        attrs = ' name="%s"' % self.add_prefix(name)
         if isinstance(field, CharField) and field.max_length is not None:
             attrs += ' maxlength="%d"' % field.max_length
-        if field.required:
+        if field.required and self.use_required_attribute and not self.empty_permitted:
             attrs += " required"
-        attrs += ' id="id_%s"' % name
+        if isinstance(field, HiddenInput):
+            return '<input type="hidden"%s id="id_%s"%s>' % (attrs, self.add_prefix(name), "" if value in EMPTY else ' value="%s"' % escape(value))
+        attrs += ' id="id_%s"' % self.add_prefix(name)
         if isinstance(field, ChoiceField):
             opts = "".join('<option value="%s"%s>%s</option>' % (escape(k), " selected" if str(k) == str(value) else "", escape(v))
                            for k, v in field.choices)
@@ -366,7 +403,7 @@ class Form(metaclass=_FormMeta):
     def _label(self, name, field):
         from markupsafe import escape
         text = field.label if field.label is not None else name.replace("_", " ").capitalize()
-        return '<label for="id_%s">%s:</label>' % (name, escape(text))
+        return '<label for="id_%s">%s:</label>' % (self.add_prefix(name), escape(text))
 
     def _errlist(self, msgs, extra=""):
         from markupsafe import escape
@@ -379,6 +416,9 @@ class Form(metaclass=_FormMeta):
         errs = self.errors if self.is_bound else {}
         out = [self._errlist(errs.get("__all__"), " nonfield")] if errs.get("__all__") else []
         for name, field in self.fields.items():
+            if isinstance(field, HiddenInput):
+                out.append(self._widget(name, field))
+                continue
             out.append(row(self._errlist(errs.get(name)), self._label(name, field), self._widget(name, field)))
         return Markup("\n".join(out))
 
@@ -512,3 +552,450 @@ class ModelForm(Form, metaclass=_ModelFormMeta):
                 if self.instance.id is None:
                     raise ValueError("%r instance needs to have a primary key value before a many-to-many relationship can be used." % self._model.__name__)
                 getattr(self.instance, k).set(v)
+
+
+# ---------------------------------------------------------------------------
+# Formsets (django.forms.formsets / django.forms.models), written from Django's
+# documented behaviour: management form, extra/min/max/absolute_max, can_delete,
+# can_order, empty extra forms, and model formsets with save().
+# ---------------------------------------------------------------------------
+TOTAL_FORM_COUNT, INITIAL_FORM_COUNT = "TOTAL_FORMS", "INITIAL_FORMS"
+MIN_NUM_FORM_COUNT, MAX_NUM_FORM_COUNT = "MIN_NUM_FORMS", "MAX_NUM_FORMS"
+DEFAULT_MIN_NUM, DEFAULT_MAX_NUM = 0, 1000
+ORDERING_FIELD_NAME, DELETION_FIELD_NAME = "ORDER", "DELETE"
+
+
+class ManagementForm(Form):
+    TOTAL_FORMS = HiddenInput()
+    INITIAL_FORMS = HiddenInput()
+    MIN_NUM_FORMS = HiddenInput(required=False)
+    MAX_NUM_FORMS = HiddenInput(required=False)
+
+    def clean(self):
+        cd = self.cleaned_data
+        cd.setdefault(TOTAL_FORM_COUNT, 0)          # as Django: unknown counts become 0
+        cd.setdefault(INITIAL_FORM_COUNT, 0)
+        return cd
+
+
+def _plural(n, one, many):
+    return (one if n == 1 else many) % n
+
+
+class BaseFormSet:
+    ordering_widget = IntegerField
+    deletion_widget = BooleanField
+    default_error_messages = {
+        "missing_management_form": "ManagementForm data is missing or has been tampered with. Missing fields: "
+                                   "%(field_names)s. You may need to file a bug report if the issue persists.",
+        "too_many_forms": ("Please submit at most %d form.", "Please submit at most %d forms."),
+        "too_few_forms": ("Please submit at least %d form.", "Please submit at least %d forms."),
+    }
+
+    def __init__(self, data=None, files=None, auto_id="id_%s", prefix=None, initial=None, error_class=None,
+                 form_kwargs=None, error_messages=None):
+        self.is_bound = data is not None or files is not None
+        self.prefix = prefix or self.get_default_prefix()
+        self.data = data if data is not None else {}
+        self.files = files if files is not None else {}
+        self.initial = initial
+        self.form_kwargs = form_kwargs or {}
+        self.error_messages = dict(self.default_error_messages, **(error_messages or {}))
+        self._errors = None
+        self._non_form_errors = None
+        self._forms = None
+
+    @classmethod
+    def get_default_prefix(cls):
+        return "form"
+
+    def __iter__(self):
+        return iter(self.forms)
+
+    def __getitem__(self, i):
+        return self.forms[i]
+
+    def __len__(self):
+        return len(self.forms)
+
+    def __bool__(self):
+        return True                                  # as Django: a formset is truthy even with no forms
+
+    @property
+    def management_form(self):
+        if self.is_bound:
+            form = ManagementForm(self.data, prefix=self.prefix)
+            form.full_clean()
+        else:
+            form = ManagementForm(prefix=self.prefix, initial={
+                TOTAL_FORM_COUNT: self.total_form_count(), INITIAL_FORM_COUNT: self.initial_form_count(),
+                MIN_NUM_FORM_COUNT: self.min_num, MAX_NUM_FORM_COUNT: self.max_num})
+        return form
+
+    def total_form_count(self):
+        if self.is_bound:
+            # absolute_max caps the number of forms a client can make the server build (DoS protection).
+            return min(self.management_form.cleaned_data[TOTAL_FORM_COUNT], self.absolute_max)
+        initial_forms = self.initial_form_count()
+        total = max(initial_forms, self.min_num) + self.extra
+        if initial_forms > self.max_num >= 0:
+            total = initial_forms
+        elif total > self.max_num >= 0:
+            total = self.max_num
+        return total
+
+    def initial_form_count(self):
+        if self.is_bound:
+            return self.management_form.cleaned_data[INITIAL_FORM_COUNT]
+        return len(self.initial) if self.initial else 0
+
+    @property
+    def forms(self):
+        if self._forms is None:
+            self._forms = [self._construct_form(i, **self.get_form_kwargs(i)) for i in range(self.total_form_count())]
+        return self._forms
+
+    def get_form_kwargs(self, index):
+        return dict(self.form_kwargs)
+
+    def _construct_form(self, i, **kwargs):
+        defaults = {"prefix": self.add_prefix(i), "use_required_attribute": False}
+        if self.is_bound:
+            defaults["data"] = self.data
+            defaults["files"] = self.files
+        if self.initial and "initial" not in kwargs:
+            try:
+                defaults["initial"] = self.initial[i]
+            except IndexError:
+                pass
+        # Extra forms beyond min_num may be left empty.
+        if i >= self.initial_form_count() and i >= self.min_num:
+            defaults["empty_permitted"] = True
+        defaults.update(kwargs)
+        form = self.form(**defaults)
+        self.add_fields(form, i)
+        return form
+
+    @property
+    def initial_forms(self):
+        return self.forms[:self.initial_form_count()]
+
+    @property
+    def extra_forms(self):
+        return self.forms[self.initial_form_count():]
+
+    @property
+    def empty_form(self):
+        form = self.form(prefix=self.add_prefix("__prefix__"), empty_permitted=True, use_required_attribute=False,
+                         **self.get_form_kwargs(None))
+        self.add_fields(form, None)
+        return form
+
+    @property
+    def cleaned_data(self):
+        if not self.is_valid():
+            raise AttributeError("'%s' object has no attribute 'cleaned_data'" % type(self).__name__)
+        return [form.cleaned_data for form in self.forms]
+
+    @property
+    def deleted_forms(self):
+        if not self.is_valid() or not self.can_delete:
+            return []
+        return [f for i, f in enumerate(self.forms)
+                if i < self.total_form_count() and self._should_delete_form(f)]
+
+    @property
+    def ordered_forms(self):
+        if not self.is_valid() or not self.can_order:
+            raise AttributeError("'%s' object has no attribute 'ordered_forms'" % type(self).__name__)
+        keyed = []
+        for i, form in enumerate(self.forms):
+            if i >= self.initial_form_count() and not form.has_changed():
+                continue
+            if self.can_delete and self._should_delete_form(form):
+                continue
+            keyed.append((i, form.cleaned_data.get(ORDERING_FIELD_NAME)))
+        keyed.sort(key=lambda k: (k[1] is None, k[1] if k[1] is not None else 0))  # None goes last
+        return [self.forms[i] for i, _ in keyed]
+
+    def non_form_errors(self):
+        if self._non_form_errors is None:
+            self.full_clean()
+        return self._non_form_errors
+
+    @property
+    def errors(self):
+        if self._errors is None:
+            self.full_clean()
+        return self._errors
+
+    def total_error_count(self):
+        return len(self.non_form_errors()) + sum(len(e) for e in self.errors)
+
+    def _should_delete_form(self, form):
+        return bool(getattr(form, "cleaned_data", {}).get(DELETION_FIELD_NAME, False))
+
+    def is_valid(self):
+        if not self.is_bound:
+            return False
+        self.errors
+        forms_valid = all(form.is_valid() for form in self.forms
+                          if not (self.can_delete and self._should_delete_form(form)))
+        return forms_valid and not self.non_form_errors()
+
+    def full_clean(self):
+        self._errors = []
+        self._non_form_errors = []
+        empty_forms_count = 0
+        if not self.is_bound:
+            return
+        mf = self.management_form
+        if not mf.is_valid():
+            missing = ", ".join(mf.add_prefix(n) for n in mf.errors if n != "__all__")
+            self._non_form_errors.append(self.error_messages["missing_management_form"] % {"field_names": missing})
+        for i, form in enumerate(self.forms):
+            if not form.has_changed() and i >= self.initial_form_count():
+                empty_forms_count += 1
+            form_errors = form.errors
+            if self.can_delete and self._should_delete_form(form):
+                continue                             # errors of deleted forms are ignored
+            self._errors.append(form_errors)
+        try:
+            live = self.total_form_count() - len(self.deleted_forms_raw()) - empty_forms_count
+            if self.validate_max and (live > self.max_num or
+                                      mf.cleaned_data.get(TOTAL_FORM_COUNT, 0) > self.absolute_max):
+                one, many = self.error_messages["too_many_forms"]
+                raise ValidationError(_plural(self.max_num, one, many), code="too_many_forms")
+            if self.validate_min and live < self.min_num:
+                one, many = self.error_messages["too_few_forms"]
+                raise ValidationError(_plural(self.min_num, one, many), code="too_few_forms")
+            self.clean()
+        except ValidationError as e:
+            self._non_form_errors.extend(e.messages)
+
+    def deleted_forms_raw(self):
+        if not self.can_delete:
+            return []
+        return [f for f in self.forms if self._should_delete_form(f)]
+
+    def clean(self):
+        pass
+
+    def has_changed(self):
+        return any(form.has_changed() for form in self)
+
+    def add_fields(self, form, index):
+        initial_count = self.initial_form_count()
+        if self.can_order:
+            form.fields = dict(form.fields)
+            form.fields[ORDERING_FIELD_NAME] = IntegerField(label="Order", required=False,
+                                                            initial=index + 1 if index is not None and index < initial_count else None)
+        if self.can_delete and (self.can_delete_extra or (index is not None and index < initial_count)):
+            form.fields = dict(form.fields)
+            form.fields[DELETION_FIELD_NAME] = BooleanField(label="Delete", required=False)
+
+    def add_prefix(self, index):
+        return "%s-%s" % (self.prefix, index)
+
+    def is_multipart(self):
+        return any(isinstance(f, FileField) for f in (self.forms[0] if self.forms else self.empty_form).fields.values())
+
+    def _render(self, how):
+        from markupsafe import Markup
+        parts = [str(self.management_form._render(lambda e, l, w: w))]
+        parts += [str(getattr(f, how)()) for f in self.forms]
+        return Markup("\n".join(parts))
+
+    def as_p(self):
+        return self._render("as_p")
+
+    def as_div(self):
+        return self._render("as_div")
+
+    def as_ul(self):
+        return self._render("as_ul")
+
+    def as_table(self):
+        return self._render("as_table")
+
+    def __str__(self):
+        return self.as_div()
+
+    def __html__(self):
+        return str(self)
+
+
+def formset_factory(form, formset=BaseFormSet, extra=1, can_order=False, can_delete=False, max_num=None,
+                    validate_max=False, min_num=None, validate_min=False, absolute_max=None,
+                    can_delete_extra=True, renderer=None):
+    if min_num is None:
+        min_num = DEFAULT_MIN_NUM
+    if max_num is None:
+        max_num = DEFAULT_MAX_NUM
+    if absolute_max is None:
+        absolute_max = max_num + DEFAULT_MAX_NUM
+    if max_num > absolute_max:
+        raise ValueError("'absolute_max' must be greater or equal to 'max_num'.")
+    attrs = {"form": form, "extra": extra, "can_order": can_order, "can_delete": can_delete,
+             "can_delete_extra": can_delete_extra, "min_num": min_num, "max_num": max_num,
+             "absolute_max": absolute_max, "validate_min": validate_min, "validate_max": validate_max}
+    return type(form.__name__ + "FormSet", (formset,), attrs)
+
+
+def all_valid(formsets):
+    return all([fs.is_valid() for fs in formsets])   # a list, so every formset is validated
+
+
+class BaseModelFormSet(BaseFormSet):
+    model = None
+    edit_only = False
+
+    def __init__(self, data=None, files=None, auto_id="id_%s", prefix=None, queryset=None, *, initial=None, **kwargs):
+        self.queryset = queryset
+        self.initial_extra = initial
+        super().__init__(data=data, files=files, auto_id=auto_id, prefix=prefix, **kwargs)
+
+    def initial_form_count(self):
+        if not self.is_bound:
+            return len(self.get_queryset())
+        return super().initial_form_count()
+
+    def get_queryset(self):
+        if not hasattr(self, "_queryset"):
+            qs = self.queryset if self.queryset is not None else self.model.objects.all()
+            if not getattr(qs, "_order", None) and not getattr(self.model, "_ordering", None):
+                qs = qs.order_by("pk")               # as Django: a stable order for unordered querysets
+            self._queryset = list(qs)
+        return self._queryset
+
+    @classmethod
+    def get_default_prefix(cls):
+        return "form"
+
+    def _construct_form(self, i, **kwargs):
+        pk_required = i < self.initial_form_count()
+        if pk_required:
+            if self.is_bound:
+                raw = self.data.get("%s-id" % self.add_prefix(i)) if hasattr(self.data, "get") else None
+                found = None
+                try:
+                    pk = int(raw)
+                    found = next((o for o in self.get_queryset() if o.pk == pk), None)
+                except (TypeError, ValueError):
+                    pass
+                if found is not None:
+                    kwargs["instance"] = found
+            elif i < len(self.get_queryset()):
+                kwargs["instance"] = self.get_queryset()[i]
+        elif self.initial_extra:
+            try:
+                kwargs["initial"] = self.initial_extra[i - self.initial_form_count()]
+            except IndexError:
+                pass
+        form = super()._construct_form(i, **kwargs)
+        if pk_required and self.is_bound and "instance" not in kwargs:
+            form._missing_instance = True             # reported as an error on "id" below
+        return form
+
+    def add_fields(self, form, index):
+        form.fields = dict(form.fields)
+        form.fields["id"] = HiddenInput(required=False)
+        if form.instance.id is not None:
+            form.initial["id"] = form.instance.id
+        super().add_fields(form, index)
+        if getattr(form, "_missing_instance", False) or (self.is_bound and index is not None
+                                                          and index < self.initial_form_count()
+                                                          and form.instance.id is None):
+            orig = form.full_clean
+
+            def full_clean():
+                orig()
+                if form.is_bound:
+                    form._errors.setdefault("id", []).append(
+                        "Select a valid choice. That choice is not one of the available choices.")
+            form.full_clean = full_clean
+
+    def save_new(self, form, commit=True):
+        return form.save(commit=commit)
+
+    def save_existing(self, form, obj, commit=True):
+        return form.save(commit=commit)
+
+    def delete_existing(self, obj, commit=True):
+        if commit:
+            obj.delete()
+
+    def save(self, commit=True):
+        if not commit:
+            self.saved_forms = []
+
+            def save_m2m():
+                for form in self.saved_forms:
+                    form.save_m2m()
+            self.save_m2m = save_m2m
+        if self.edit_only:
+            return self.save_existing_objects(commit)
+        return self.save_existing_objects(commit) + self.save_new_objects(commit)
+
+    def save_existing_objects(self, commit=True):
+        self.changed_objects, self.deleted_objects = [], []
+        saved = []
+        if not self.initial_forms:
+            return []
+        for form in self.initial_forms:
+            obj = form.instance
+            if obj.id is None:
+                continue
+            if self.can_delete and self._should_delete_form(form):
+                self.deleted_objects.append(obj)
+                self.delete_existing(obj, commit=commit)
+            elif form.has_changed():
+                self.changed_objects.append((obj, [n for n in form.fields if n not in ("id", "DELETE", "ORDER")]))
+                saved.append(self.save_existing(form, obj, commit=commit))
+                if not commit:
+                    self.saved_forms.append(form)
+        return saved
+
+    def save_new_objects(self, commit=True):
+        self.new_objects = []
+        for form in self.extra_forms:
+            if not form.has_changed():
+                continue
+            if self.can_delete and self._should_delete_form(form):
+                continue
+            self.new_objects.append(self.save_new(form, commit=commit))
+            if not commit:
+                self.saved_forms.append(form)
+        return self.new_objects
+
+
+def modelform_factory(model, form=None, fields=None, exclude=None, **kw):
+    form = form or ModelForm
+    if fields is None and exclude is None and not hasattr(getattr(form, "Meta", None), "fields") \
+            and not hasattr(getattr(form, "Meta", None), "exclude"):
+        raise ValueError("Calling modelform_factory without defining 'fields' or 'exclude' explicitly is prohibited.")
+    meta = {"model": model}
+    if fields is not None:
+        meta["fields"] = fields
+    if exclude is not None:
+        meta["exclude"] = exclude
+    parent = (form.Meta,) if hasattr(form, "Meta") else ()
+    return type(model.__name__ + "Form", (form,), {"Meta": type("Meta", parent, meta)})
+
+
+def modelformset_factory(model, form=None, formfield_callback=None, formset=BaseModelFormSet, extra=1,
+                         can_delete=False, can_order=False, max_num=None, fields=None, exclude=None,
+                         widgets=None, validate_max=False, localized_fields=None, labels=None, help_texts=None,
+                         error_messages=None, min_num=None, validate_min=False, field_classes=None,
+                         absolute_max=None, can_delete_extra=True, renderer=None, edit_only=False):
+    form = form or ModelForm
+    meta = getattr(form, "Meta", None)
+    if (getattr(meta, "fields", fields) is None and getattr(meta, "exclude", exclude) is None):
+        raise ValueError("Calling modelformset_factory without defining 'fields' or 'exclude' explicitly is prohibited.")
+    form = modelform_factory(model, form=form, fields=fields, exclude=exclude)
+    fs = formset_factory(form, formset, extra=extra, min_num=min_num, max_num=max_num, can_order=can_order,
+                         can_delete=can_delete, validate_min=validate_min, validate_max=validate_max,
+                         absolute_max=absolute_max, can_delete_extra=can_delete_extra)
+    fs.model = model
+    fs.edit_only = edit_only
+    return fs

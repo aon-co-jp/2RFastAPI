@@ -14,7 +14,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .forms import AttachmentForm, BoardForm, ContactForm, NoteForm, UploadForm
+from .forms import AttachmentForm, BoardForm, ContactForm, LineFormSet, NoteForm, TagFormSet, UploadForm
 from .models import Attachment, Board, Membership, Note, Person, Tag
 
 MAX_TITLE = 100
@@ -361,3 +361,26 @@ def join(request, pk):
     return JsonResponse({"person": person.name, "notes": list(person.notes.values_list("id", flat=True)),
                          "people": list(note.people.values_list("name", flat=True)), "roles": roles,
                          "editors": list(Note.objects.filter(people__name=person.name).values_list("id", flat=True))})
+
+
+@csrf_exempt
+@require_POST
+def lines(request):
+    formset = LineFormSet(request.POST)
+    if not formset.is_valid():
+        return JsonResponse({"errors": formset.errors, "non_form": formset.non_form_errors()}, status=400)
+    kept = [f.cleaned_data for f in formset if f.cleaned_data and f not in formset.deleted_forms]
+    return JsonResponse({"lines": [{"item": d["item"], "qty": d["qty"]} for d in kept],
+                         "total": sum(d["qty"] for d in kept)})
+
+
+@csrf_exempt
+def tags_formset(request):
+    if request.method == "GET":
+        return HttpResponse(str(TagFormSet(queryset=Tag.objects.order_by("id"))))
+    formset = TagFormSet(request.POST, queryset=Tag.objects.order_by("id"))
+    if not formset.is_valid():
+        return JsonResponse({"errors": formset.errors, "non_form": formset.non_form_errors()}, status=400)
+    saved = formset.save()
+    return JsonResponse({"saved": [t.name for t in saved], "deleted": [t.name for t in formset.deleted_objects],
+                         "tags": list(Tag.objects.order_by("id").values_list("name", flat=True))})
