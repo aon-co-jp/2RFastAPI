@@ -999,3 +999,84 @@ def modelformset_factory(model, form=None, formfield_callback=None, formset=Base
     fs.model = model
     fs.edit_only = edit_only
     return fs
+
+
+def _fk_to_parent(parent, model, fk_name=None):
+    fks = [(n, o) for n, (k, o) in model._form_fields.items() if k in ("ForeignKey", "OneToOneField")]
+    if fk_name:
+        hit = [(n, o) for n, o in fks if n == fk_name]
+        if not hit:
+            raise ValueError("'%s' has no field named '%s'." % (model.__name__, fk_name))
+        if hit[0][1].get("to") != parent.__name__:
+            raise ValueError("fk_name '%s' is not a ForeignKey to '%s'." % (fk_name, parent.__name__))
+        return hit[0]
+    hit = [(n, o) for n, o in fks if o.get("to") == parent.__name__]
+    if not hit:
+        raise ValueError("'%s' has no ForeignKey to '%s'." % (model.__name__, parent.__name__))
+    if len(hit) > 1:
+        raise ValueError("'%s' has more than one ForeignKey to '%s'. You must specify a 'fk_name' attribute."
+                         % (model.__name__, parent.__name__))
+    return hit[0]
+
+
+class BaseInlineFormSet(BaseModelFormSet):
+    """Forms for the children of one parent object (django.forms.models.BaseInlineFormSet)."""
+
+    def __init__(self, data=None, files=None, instance=None, save_as_new=False, prefix=None, queryset=None, **kwargs):
+        self.instance = instance if instance is not None else self.parent_model()
+        self.save_as_new = save_as_new
+        if queryset is None:
+            queryset = self.model.objects.all()
+        if self.instance.id is not None:
+            qs = queryset.filter(**{self.fk_name: self.instance.id})
+        else:
+            qs = queryset.filter(pk__in=[])           # an unsaved parent has no children yet
+        super().__init__(data, files, prefix=prefix, queryset=qs, **kwargs)
+
+    @classmethod
+    def get_default_prefix(cls):
+        return cls.rel_name
+
+    def initial_form_count(self):
+        if self.save_as_new:
+            return 0
+        return super().initial_form_count()
+
+    def _construct_form(self, i, **kwargs):
+        form = super()._construct_form(i, **kwargs)
+        if self.save_as_new:
+            form.instance.id = None
+        setattr(form.instance, self.fk_name + "_id", self.instance.id)
+        return form
+
+    def save_new(self, form, commit=True):
+        setattr(form.instance, self.fk_name + "_id", self.instance.id)   # the parent may have been saved since
+        return super().save_new(form, commit=commit)
+
+
+def inlineformset_factory(parent_model, model, form=None, formset=BaseInlineFormSet, fk_name=None, fields=None,
+                          exclude=None, extra=3, can_order=False, can_delete=True, max_num=None,
+                          formfield_callback=None, widgets=None, validate_max=False, localized_fields=None,
+                          labels=None, help_texts=None, error_messages=None, min_num=None, validate_min=False,
+                          field_classes=None, absolute_max=None, can_delete_extra=True, renderer=None,
+                          edit_only=False):
+    fk, opts = _fk_to_parent(parent_model, model, fk_name)
+    if opts.get("unique") or model._form_fields[fk][0] == "OneToOneField":
+        max_num = 1
+    form = form or ModelForm
+    meta = getattr(form, "Meta", None)
+    names = fields if fields is not None else getattr(meta, "fields", None)
+    if names is None and (exclude if exclude is not None else getattr(meta, "exclude", None)) is None:
+        raise ValueError("Calling modelformset_factory without defining 'fields' or 'exclude' explicitly is prohibited.")
+    if names not in (None, "__all__"):
+        names = [n for n in names if n != fk]
+    else:
+        exclude = list(exclude or ()) + [fk]          # the ForeignKey is set from the parent, never from the form
+    fs = modelformset_factory(model, form=form, formset=formset, extra=extra, can_delete=can_delete,
+                              can_order=can_order, max_num=max_num, fields=names, exclude=exclude,
+                              validate_max=validate_max, min_num=min_num, validate_min=validate_min,
+                              absolute_max=absolute_max, can_delete_extra=can_delete_extra, edit_only=edit_only)
+    fs.parent_model = parent_model
+    fs.fk_name = fk
+    fs.rel_name = opts.get("related_name") or model.__name__.lower() + "_set"
+    return fs

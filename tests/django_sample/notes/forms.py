@@ -53,3 +53,4 @@ class LineForm(forms.Form):
 
 LineFormSet = forms.formset_factory(LineForm, extra=2, max_num=3, validate_max=True, min_num=1, validate_min=True, can_delete=True)
 TagFormSet = forms.modelformset_factory(Tag, fields=["name"], extra=1, can_delete=True)
+TagNoteFormSet = forms.inlineformset_factory(Tag, Note, fields=["title", "priority"], extra=1)

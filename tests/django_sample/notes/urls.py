@@ -38,6 +38,7 @@ urlpatterns = [
     path("notes/<int:pk>/join/", views.join),
     path("form/lines/", views.lines),
     path("form/tags/", views.tags_formset),
+    path("form/tags/<int:pk>/notes/", views.tag_notes_formset),
     path("form/board/", views.board_form),
     path("form/board/<int:pk>/", views.board_form),
     path("attach/<int:pk>/", views.attachment),

@@ -14,7 +14,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .forms import AttachmentForm, BoardForm, ContactForm, LineFormSet, NoteForm, TagFormSet, UploadForm
+from .forms import AttachmentForm, BoardForm, ContactForm, LineFormSet, NoteForm, TagFormSet, TagNoteFormSet, UploadForm
 from .models import Attachment, Board, Membership, Note, Person, Tag
 
 MAX_TITLE = 100
@@ -384,3 +384,14 @@ def tags_formset(request):
     saved = formset.save()
     return JsonResponse({"saved": [t.name for t in saved], "deleted": [t.name for t in formset.deleted_objects],
                          "tags": list(Tag.objects.order_by("id").values_list("name", flat=True))})
+
+
+@csrf_exempt
+@require_POST
+def tag_notes_formset(request, pk):
+    tag = get_object_or_404(Tag, pk=pk)
+    formset = TagNoteFormSet(request.POST, instance=tag)
+    if not formset.is_valid():
+        return JsonResponse({"errors": formset.errors, "non_form": formset.non_form_errors()}, status=400)
+    formset.save()
+    return JsonResponse({"prefix": formset.prefix, "notes": list(tag.note_set.order_by("id").values_list("title", flat=True))})

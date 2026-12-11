@@ -886,6 +886,7 @@ import _django_forms as forms  # noqa: E402  (django.forms subset)
 ValidationError = forms.ValidationError
 formset_factory, modelformset_factory, modelform_factory = forms.formset_factory, forms.modelformset_factory, forms.modelform_factory
 BaseFormSet, BaseModelFormSet, all_valid = forms.BaseFormSet, forms.BaseModelFormSet, forms.all_valid
+inlineformset_factory, BaseInlineFormSet = forms.inlineformset_factory, forms.BaseInlineFormSet
 
 
 # ---- django.core.files.storage.default_storage (local files below MEDIA_ROOT) --------------------

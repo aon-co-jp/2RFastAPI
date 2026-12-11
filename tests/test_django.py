@@ -23,7 +23,7 @@ def _app(out, monkeypatch):
 
 def test_counts_and_report(tmp_path, monkeypatch):
     ok, todo, _, _ = _app(tmp_path, monkeypatch)
-    assert (ok, todo) == (46, 1)
+    assert (ok, todo) == (47, 1)
     rep = open(os.path.join(str(tmp_path), "MIGRATION.md"), encoding="utf-8").read()
     for s in ("django.contrib.messages", "csrf_token %} renders nothing", "DJANGO_SECRET_KEY", "login_required",
               "CsrfViewMiddleware", "notes/admin.py", "DATA_UPLOAD_MAX_MEMORY_SIZE: bodies larger than 1024"):
@@ -117,7 +117,7 @@ def test_not_converted_answer_501(tmp_path, monkeypatch):
 
 def test_cli(tmp_path, capsys):
     assert main(["django", EX, "-o", str(tmp_path)]) == 0
-    assert "46 routes translated, 1 TODO" in capsys.readouterr().err
+    assert "47 routes translated, 1 TODO" in capsys.readouterr().err
     assert os.path.isfile(os.path.join(str(tmp_path), "MIGRATION.md"))
 
 
@@ -359,3 +359,22 @@ def test_model_formset(tmp_path, monkeypatch):
     r = c.post("/api/form/tags/", data={"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "1", "form-0-id": "77", "form-0-name": "z"})
     assert r.status_code == 400 and r.json()["errors"][0]["id"] == [
         "Select a valid choice. That choice is not one of the available choices."]
+
+
+def test_inline_formset(tmp_path, monkeypatch):
+    _, _, c, _ = _app(tmp_path, monkeypatch)
+    c.post("/api/form/tags/", data={"form-TOTAL_FORMS": "2", "form-INITIAL_FORMS": "0", "form-0-name": "home", "form-1-name": "work"})
+    mf = {"note_set-TOTAL_FORMS": "2", "note_set-INITIAL_FORMS": "0"}
+    r = c.post("/api/form/tags/1/notes/", data=dict(mf, **{"note_set-0-title": "milk", "note_set-0-priority": "1",
+                                                          "note_set-1-title": "eggs", "note_set-1-priority": "2"}))
+    assert r.json() == {"prefix": "note_set", "notes": ["milk", "eggs"]}
+    r = c.post("/api/form/tags/1/notes/", data={"note_set-TOTAL_FORMS": "3", "note_set-INITIAL_FORMS": "2",
+                                                "note_set-0-id": "2", "note_set-0-title": "eggs", "note_set-0-priority": "2",
+                                                "note_set-0-DELETE": "on",
+                                                "note_set-1-id": "1", "note_set-1-title": "oat milk", "note_set-1-priority": "1",
+                                                "note_set-2-title": "", "note_set-2-priority": ""})
+    assert r.json()["notes"] == ["oat milk"]
+    r = c.post("/api/form/tags/2/notes/", data={"note_set-TOTAL_FORMS": "1", "note_set-INITIAL_FORMS": "1",
+                                                "note_set-0-id": "1", "note_set-0-title": "steal", "note_set-0-priority": "1"})
+    assert r.status_code == 400                                   # a child of another parent is not editable
+    assert c.post("/api/form/tags/9/notes/", data=mf).status_code == 404
